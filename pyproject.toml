@@ -15,6 +15,9 @@ gipler = "gipler.gui.main_window:main"
 gipler-cli = "gipler.cli:main"
 gipler-tui = "gipler.tui:main"
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["gipler*"]
@@ -24,4 +27,8 @@ gipler = [
     "assets/*.png",
     "assets/*.ico",
     "assets/icons/*x*/apps/*.png",
+    "locales/*.qm",
 ]
+
+[tool.setuptools.exclude-package-data]
+gipler = ["locales/*.ts"]

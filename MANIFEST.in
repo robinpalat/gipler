@@ -1,0 +1,3 @@
+prune tests
+include gipler/locales/*.ts
+include gipler/locales/*.qm
