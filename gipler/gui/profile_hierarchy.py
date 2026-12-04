@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
+from PySide6.QtCore import QCoreApplication
+
 from gipler.recognition import MembershipState
 
 
@@ -33,6 +35,10 @@ class _RawNode:
     children: dict[str, "_RawNode"] = field(default_factory=dict)
 
 
+def _admin_text(source: str, n: int = -1) -> str:
+    return QCoreApplication.translate("Gipler.Admin", source, None, n)
+
+
 _STATE_TEXT = {
     MembershipState.RECOGNIZED: "Reconocido",
     MembershipState.SHARED: "Compartido (pertenencia múltiple válida)",
@@ -57,7 +63,8 @@ def _name(path: str) -> str:
 
 
 def _quantity(count: int, singular: str, plural: str) -> str:
-    return f"{count} {singular if count == 1 else plural}"
+    del plural
+    return _admin_text(f"%n {singular}", count)
 
 
 def _ensure_path(
@@ -133,18 +140,28 @@ def _excluded_tooltip(
     lines = [node.path]
     if node.excluded_entry is not None or node.included_entry is not None:
         physical = node.excluded_entry or node.included_entry
-        lines.append(f"Tipo: {physical.kind}")
+        lines.append(
+            _admin_text("Tipo: %1").replace("%1", physical.kind)
+        )
     if rule:
         lines.append(
-            f"Exclusión {'heredada' if inherited else 'directa'}: {rule}"
+            _admin_text("Exclusión %1: %2").replace(
+                "%1", _admin_text("heredada" if inherited else "directa")
+            ).replace("%2", rule)
         )
     if len(rules) > 1:
-        lines.append("Reglas en el contenido: " + ", ".join(sorted(rules)))
+        lines.append(
+            _admin_text("Reglas en el contenido: %1").replace(
+                "%1", ", ".join(sorted(rules))
+            )
+        )
     if node.children:
         lines.append(
-            "Contenido: "
-            f"{_quantity(excluded_count, 'elemento excluido', 'elementos excluidos')} · "
-            f"{_quantity(included_count, 'elemento no excluido', 'elementos no excluidos')}"
+            _admin_text("Contenido: %1 · %2").replace(
+                "%1", _quantity(excluded_count, "elemento excluido", "elementos excluidos")
+            ).replace(
+                "%2", _quantity(included_count, "elemento no excluido", "elementos no excluidos")
+            )
         )
     return "\n".join(lines)
 
@@ -172,9 +189,11 @@ def _convert_excluded(
         if entry is None:
             return None
         name = _name(raw.path) + ("  →" if entry.kind == "symlink" else "")
-        nature = "heredada" if inherited else "directa"
+        nature = _admin_text("heredada" if inherited else "directa")
         label = (
-            f"{name}  —  Exclusión {nature}: {rule}"
+            _admin_text("%1  —  Exclusión %2: %3").replace(
+                "%1", name
+            ).replace("%2", nature).replace("%3", rule)
             if rule
             else name
         )
@@ -211,22 +230,20 @@ def _convert_excluded(
         return None
 
     if status == "explicit":
-        detail = f"Excluida · regla {rule}"
+        detail = _admin_text("Excluida · regla %1").replace("%1", rule)
         if excluded_count:
             detail += f" · {_quantity(excluded_count, 'archivo', 'archivos')}"
     elif status == "inherited":
-        detail = f"Heredada · regla {rule}"
+        detail = _admin_text("Heredada · regla %1").replace("%1", rule)
         if excluded_count:
             detail += f" · {_quantity(excluded_count, 'archivo', 'archivos')}"
     elif status == "mixed":
-        detail = (
-            f"Parcial · {_quantity(excluded_count, 'excluido', 'excluidos')} · "
-            f"{_quantity(included_count, 'no excluido', 'no excluidos')}"
-        )
+        detail = _admin_text("Parcial · %1 · %2").replace(
+            "%1", _quantity(excluded_count, "excluido", "excluidos")
+        ).replace("%2", _quantity(included_count, "no excluido", "no excluidos"))
     else:
-        detail = (
-            "Solo contenido excluido · "
-            f"{_quantity(excluded_count, 'archivo', 'archivos')}"
+        detail = _admin_text("Solo contenido excluido · %1").replace(
+            "%1", _quantity(excluded_count, "archivo", "archivos")
         )
 
     return HierarchyNode(
@@ -274,16 +291,26 @@ def _membership_tooltip(
     lines = [raw.path]
     physical = entry
     if physical is not None:
-        lines.append(f"Tipo: {physical.kind}")
+        lines.append(
+            _admin_text("Tipo: %1").replace("%1", physical.kind)
+        )
         if unassigned:
-            lines.append("Archivo nuevo aparecido tras la línea de base; sin referencia asignada")
+            lines.append(_admin_text("Archivo nuevo aparecido tras la línea de base; sin referencia asignada"))
         else:
             state = physical.membership.state
-            lines.append(f"Pertenencia: {_STATE_TEXT.get(state, state.value)}")
-            references = ", ".join(physical.membership.source_ids) or "ninguna"
-            lines.append(f"Referencias: {references}")
+            lines.append(
+                _admin_text("Pertenencia: %1").replace(
+                    "%1", _admin_text(_STATE_TEXT.get(state, state.value))
+                )
+            )
+            references = ", ".join(physical.membership.source_ids) or _admin_text("ninguna")
+            lines.append(_admin_text("Referencias: %1").replace("%1", references))
             if physical.membership.reasons:
-                lines.append("Motivos: " + ", ".join(physical.membership.reasons))
+                lines.append(
+                    _admin_text("Motivos: %1").replace(
+                        "%1", ", ".join(physical.membership.reasons)
+                    )
+                )
     if counts:
         summary = []
         for state in (MembershipState.UNKNOWN, MembershipState.AMBIGUOUS, MembershipState.SHARED):
@@ -292,12 +319,14 @@ def _membership_tooltip(
                 if unassigned and state is MembershipState.UNKNOWN:
                     singular = plural = "sin asignar"
                 summary.append(
-                    f"{counts[state]} {singular if counts[state] == 1 else plural}"
+                    _quantity(counts[state], singular, plural)
                 )
-        lines.append("Contenido: " + " · ".join(summary))
+        lines.append(_admin_text("Contenido: %1").replace("%1", " · ".join(summary)))
     if resolved:
         lines.append(
-            f"Contenido resuelto: {_quantity(resolved, 'archivo', 'archivos')}"
+            _admin_text("Contenido resuelto: %1").replace(
+                "%1", _quantity(resolved, "archivo", "archivos")
+            )
         )
     return "\n".join(lines)
 
@@ -325,7 +354,7 @@ def _convert_membership(
 
     if not is_dir:
         state = entry.membership.state
-        state_text = "Nuevo sin asignar" if unassigned else _STATE_TEXT.get(state, state.value)
+        state_text = _admin_text("Nuevo sin asignar") if unassigned else _admin_text(_STATE_TEXT.get(state, state.value))
         name = raw.name + ("  →" if entry.kind == "symlink" else "")
         return HierarchyNode(
             path=raw.path,
@@ -353,9 +382,7 @@ def _convert_membership(
             singular, plural = _STATE_COUNT[state]
             if unassigned and state is MembershipState.UNKNOWN:
                 singular = plural = "sin asignar"
-            details.append(
-                f"{count} {singular if count == 1 else plural}"
-            )
+            details.append(_quantity(count, singular, plural))
     if resolved:
         details.append(
             _quantity(resolved, "resuelto", "resueltos")
@@ -363,7 +390,7 @@ def _convert_membership(
 
     label = f"{raw.name}/"
     if own_state is not None:
-        own_text = "Nuevo sin asignar" if unassigned else _STATE_TEXT.get(own_state, own_state.value)
+        own_text = _admin_text("Nuevo sin asignar") if unassigned else _admin_text(_STATE_TEXT.get(own_state, own_state.value))
         label += f"  [{own_text}]"
     if details:
         label += "  —  " + " · ".join(details)
@@ -434,7 +461,7 @@ def build_indeterminate_sections(review_entries, unassigned, all_entries) -> lis
         sections.append(
             HierarchyNode(
                 path="",
-                label="Archivos nuevos",
+                label=_admin_text("Archivos nuevos"),
                 is_section=True,
                 default_expanded=True,
                 is_unassigned=True,
@@ -451,7 +478,7 @@ def build_indeterminate_sections(review_entries, unassigned, all_entries) -> lis
             sections.append(
                 HierarchyNode(
                     path="",
-                    label="Otros indeterminados",
+                    label=_admin_text("Otros indeterminados"),
                     is_section=True,
                     default_expanded=True,
                     children=review_nodes,
@@ -460,3 +487,90 @@ def build_indeterminate_sections(review_entries, unassigned, all_entries) -> lis
         else:
             sections.extend(review_nodes)
     return sections
+
+
+def build_admin_rule_tree(entries, *, sections: bool = True) -> list[HierarchyNode]:
+    """Build a hierarchy from administrative rule/scope path entries.
+
+    Entries are expected to expose ``path``, ``kind``, ``origin``. The tree
+    groups I_R and X_R into explicit sections when ``sections`` is true. The
+    hierarchical view is presentation-only; it never changes membership.
+    """
+    groups: dict[str, list[object]] = {}
+    for entry in entries:
+        origin = str(getattr(entry, "origin", "") or "")
+        groups.setdefault(origin, []).append(entry)
+
+    def group_nodes(origin: str, group_entries: list[object]) -> list[HierarchyNode]:
+        by_path = {
+            str(getattr(entry, "path", "")): entry
+            for entry in group_entries
+        }
+        roots: dict[str, _RawNode] = {}
+        for path in by_path:
+            _ensure_path(roots, path, entries_by_path=by_path)
+        members = [
+            converted
+            for raw in roots.values()
+            if (converted := _convert_admin(
+                raw, by_path, origin
+            )) is not None
+        ]
+        return _sort_children(members)
+
+    ordered_origins = [origin for origin in ("I_R", "X_R", "E_R") if origin in groups]
+    ordered_origins.extend(
+        origin for origin in groups if origin not in ordered_origins
+    )
+    if not sections:
+        return [
+            node
+            for origin in ordered_origins
+            for node in group_nodes(origin, groups[origin])
+        ]
+    return [
+        HierarchyNode(
+            path="",
+            label=(
+                _admin_text("Reglas I_R")
+                if origin == "I_R"
+                else _admin_text("Fuera del ámbito inicial X_R")
+                if origin == "X_R"
+                else origin
+            ),
+            is_section=True,
+            default_expanded=True,
+            children=group_nodes(origin, groups[origin]),
+        )
+        for origin in ordered_origins
+        if groups[origin]
+    ]
+
+
+def _convert_admin(
+    raw: _RawNode, entries_by_path: dict[str, object], origin: str
+) -> HierarchyNode | None:
+    entry = raw.entry
+    children = [
+        _convert_admin(child, entries_by_path, origin)
+        for child in raw.children.values()
+    ]
+    children = [node for node in children if node is not None]
+    kind = str(getattr(entry, "kind", "") or "") if entry is not None else ""
+    is_dir = kind == "directory" or bool(children)
+    if entry is None and not children:
+        return None
+    label = raw.name + ("/" if is_dir else "")
+    if entry is not None:
+        label += f"  [{origin}]"
+    return HierarchyNode(
+        path=raw.path,
+        label=label,
+        icon="folder" if is_dir else "file",
+        entry=entry,
+        tooltip=f"{raw.path}\n"
+        + _admin_text("Origen: %1").replace("%1", origin)
+        + (_admin_text("\nTipo: %1").replace("%1", kind) if kind else ""),
+        is_dir=is_dir,
+        children=children,
+    )

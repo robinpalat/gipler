@@ -3,17 +3,15 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMenu,
-    QPushButton,
     QSizePolicy,
     QTreeView,
     QVBoxLayout,
@@ -21,14 +19,32 @@ from PySide6.QtWidgets import (
 )
 
 from gipler.gui import icons
+from gipler.gui.activity import AnalysisBusyWidget
 from gipler.gui.git_bar import ElidedLabel
+from gipler.gui.roles import MASTER, REFERENCE, SIDE_MASTER, SIDE_REFERENCE, VALID_ROLES
 
+from gipler.gui.models.comparison_tree import (
+    ABSENCE_INDICATOR_ROLE,
+    TEMPORAL_INDICATOR_ROLE,
+    TEMPORAL_TOOLTIP,
+)
 from gipler.gui.models.filter_model import FilterModel
+from gipler.gui.temporal_indicator import (
+    CheckableItemDelegate,
+    TemporalIndicatorDelegate,
+)
 from gipler.selection import selection_key_for
 
-DEV_HEADERS = ("Nombre", "Estado del destino", "Advertencias")
-REPO_HEADERS = ("Nombre", "Estado Git", "Advertencias")
+MASTER_HEADERS = ("Nombre", "Estado del destino", "Advertencias")
+REFERENCE_HEADERS = ("Nombre", "Estado Git", "Advertencias")
 
+
+def _compare_text(source: str) -> str:
+    return QCoreApplication.translate("Gipler.Compare", source)
+
+
+def _home_text(source: str) -> str:
+    return QCoreApplication.translate("Gipler.Home", source)
 
 class DirectoryHeaderTitle(ElidedLabel):
     """Etiqueta de directorio que se dimensiona a su texto y elide si no cabe."""
@@ -54,25 +70,73 @@ class PanelProxy(FilterModel):
         self.dev_root = ""
         self.repo_root = ""
         self.base_root = ""
+        self.absence_indicator_enabled = False
 
     def data(self, index, role=Qt.DisplayRole):
+        if role == ABSENCE_INDICATOR_ROLE:
+            if self._shows_absence_indicator(index):
+                from gipler.gui.theme import semantic
+
+                theme = getattr(self.sourceModel(), "semantic_theme", "oscuro")
+                return QColor(semantic(theme, "new_in_dev"))
+            return None
+        if role == TEMPORAL_INDICATOR_ROLE:
+            if self.physical_side == SIDE_MASTER:
+                return None
+            return super().data(index, role)
+        if role == Qt.ToolTipRole and self.physical_side == SIDE_MASTER and index.isValid():
+            text = super().data(index, role)
+            suffix = f"\n{TEMPORAL_TOOLTIP}"
+            if isinstance(text, str) and text.endswith(suffix):
+                return text[: -len(suffix)]
+            return text
+        if role in (Qt.FontRole, Qt.ForegroundRole) and index.isValid():
+            source_index = self.mapToSource(index)
+            source = self.sourceModel()
+            node = source.node_at(source_index) if hasattr(source, "node_at") else None
+            if (
+                node is not None
+                and node.row is not None
+                and not node.is_dir
+                and self._is_new_file_missing(node.row, node.path)
+            ):
+                if role == Qt.FontRole:
+                    font = QFont(self.tree_font)
+                    font.setStrikeOut(False)
+                    font.setBold(True)
+                    return font
+                from gipler.gui.theme import semantic
+
+                theme = getattr(source, "semantic_theme", "oscuro")
+                color_key = (
+                    "new_in_dev"
+                    if self._shows_absence_indicator(index)
+                    else "new_in_dev_missing"
+                )
+                color = semantic(theme, color_key)
+                return QColor(color)
         if role == Qt.FontRole and index.isValid():
             source_index = self.mapToSource(index)
             source = self.sourceModel()
             node = source.node_at(source_index) if hasattr(source, "node_at") else None
             if node is not None and node.row is not None and not node.is_dir:
-                root = self.dev_root if self.physical_side == "dev" else self.repo_root
+                root = (
+                    self.dev_root
+                    if self.physical_side == SIDE_MASTER else self.repo_root
+                )
                 if root:
                     path = os.path.join(root, *node.path.split("/"))
                     if not os.path.lexists(path):
                         font = QFont(self.tree_font)
                         font.setStrikeOut(True)
                         return font
+        if role == Qt.DisplayRole and self._shows_absence_indicator(index):
+            return ""
         if (
             role == Qt.DisplayRole
             and index.isValid()
             and index.column() == 0
-            and self.physical_side == "dev"
+            and self.physical_side == SIDE_MASTER
         ):
             source = self.sourceModel()
             source_index = self.mapToSource(index)
@@ -80,6 +144,42 @@ class PanelProxy(FilterModel):
             if node is not None:
                 return node.name
         return super().data(index, role)
+
+    def _shows_absence_indicator(self, index) -> bool:
+        if (
+            not self.absence_indicator_enabled
+            or self.physical_side != SIDE_REFERENCE
+            or self.git_mode
+            or not index.isValid()
+            or index.column() != 0
+        ):
+            return False
+        source = self.sourceModel()
+        if not hasattr(source, "node_at"):
+            return False
+        node = source.node_at(self.mapToSource(index))
+        if node is None or node.is_dir or node.row is None:
+            return False
+        row = node.row
+        if str(getattr(row, "axis_a", "")) != "new_in_dev":
+            return False
+        if "excluded" in getattr(row, "incidences", ()):
+            return False
+        if not self._is_new_file_missing(row, node.path):
+            return False
+        if not self.dev_root:
+            return False
+        master_path = os.path.join(self.dev_root, *node.path.split("/"))
+        return os.path.lexists(master_path)
+
+    def _is_new_file_missing(self, row, relative_path: str) -> bool:
+        if str(getattr(row, "axis_a", "")) != "new_in_dev":
+            return False
+        root = self.dev_root if self.physical_side == SIDE_MASTER else self.repo_root
+        if not root:
+            return False
+        absolute = os.path.join(root, *relative_path.split("/"))
+        return not os.path.lexists(absolute)
 
     @property
     def tree_font(self):
@@ -96,16 +196,20 @@ class PanelProxy(FilterModel):
 class ComparisonPanel(QWidget):
     exclude_requested = Signal(str)
     copy_requested = Signal(object, str)
+    engine_copy_requested = Signal(object, str)
+    incorporate_requested = Signal(object)
+    plan_tree_requested = Signal(object, str)
     delete_requested = Signal(object, str)
     discard_requested = Signal(object, str)
     select_all_commit_changed = Signal(int)
-    commit_requested = Signal()
-    commit_confirmed = Signal(str)
-    commit_cancelled = Signal()
 
-    def __init__(self, title: str, parent=None):
+    def __init__(self, title: str, *, role: str, parent=None):
         super().__init__(parent)
-        self.is_dev = title == "Dev"
+        if role not in VALID_ROLES:
+            raise ValueError(f"unknown panel role: {role!r}")
+        self.role = role
+        self.is_master = role == MASTER
+        self.is_reference = role == REFERENCE
         self.directory_header = QFrame()
         self.directory_header.setObjectName("directoryHeader")
         self.directory_header.setFrameShape(QFrame.Shape.NoFrame)
@@ -113,16 +217,16 @@ class ComparisonPanel(QWidget):
             QSizePolicy.Maximum, QSizePolicy.Fixed
         )
         self.header = QHBoxLayout(self.directory_header)
-        self.header.setContentsMargins(10, 2, 10, 2)
+        self.header.setContentsMargins(16, 4, 10, 4)
         self.header.setSpacing(6)
-        self.folder_icon = QLabel()
+        self.folder_icon = QLabel(self)
         self.folder_icon.setVisible(True)
         self.folder_icon.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
         self._folder_icon_color = icons.current_color()
         self._folder_icon_pending = False
         self._refresh_folder_icon(force=True)
-        self.folder_icon.setAccessibleName("Directorio")
-        self.title_label = DirectoryHeaderTitle(title)
+        self.folder_icon.setAccessibleName(_compare_text("Directorio"))
+        self.title_label = DirectoryHeaderTitle(title, self)
         self.title_label.setObjectName("directoryHeaderTitle")
         self.title_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.title_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
@@ -136,7 +240,21 @@ class ComparisonPanel(QWidget):
         self.tree = QTreeView()
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._open_context_menu)
-        if not self.is_dev:
+        self.temporal_indicator_delegate = None
+        self.checkable_delegate = None
+        if self.is_master:
+            self.checkable_delegate = CheckableItemDelegate(self.tree)
+            self.checkable_delegate.bind_view(self.tree)
+            self.tree.setItemDelegateForColumn(0, self.checkable_delegate)
+        else:
+            self.temporal_indicator_delegate = TemporalIndicatorDelegate(
+                self.tree
+            )
+            self.temporal_indicator_delegate.bind_view(self.tree)
+            self.tree.setItemDelegateForColumn(
+                0, self.temporal_indicator_delegate
+            )
+        if not self.is_master:
             self.tree.setObjectName("referenceTree")
         self.tree.setColumnWidth(0, 420)
         self.tree.setColumnWidth(1, 170)
@@ -146,91 +264,103 @@ class ComparisonPanel(QWidget):
         header.setSectionResizeMode(0, QHeaderView.Interactive)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Interactive)
-        self._headers = DEV_HEADERS if self.is_dev else REPO_HEADERS
+        self._headers = tuple(
+            _compare_text(header)
+            for header in (MASTER_HEADERS if self.is_master else REFERENCE_HEADERS)
+        )
+        self.operations_enabled = True
+        self.legacy_actions_enabled = True
+        self.incorporate_enabled = False
+        self.tree_enabled = False
+        self.engine_copy_eligible_keys: set[tuple[str, str]] = set()
         self.empty_label = QLabel()
+        self.empty_label.setObjectName("emptyStateTitle")
         self.empty_label.setAlignment(Qt.AlignCenter)
+        self.empty_label.setWordWrap(True)
         self.empty_label.setVisible(False)
+        self.empty_icon = QLabel()
+        self.empty_icon.setAlignment(Qt.AlignCenter)
+        self.empty_icon.setObjectName("emptyStateIcon")
+        self.empty_icon.setVisible(False)
+        self.empty_host = QWidget()
+        empty_layout = QVBoxLayout(self.empty_host)
+        empty_layout.setContentsMargins(16, 16, 16, 16)
+        empty_layout.setSpacing(8)
+        empty_layout.addStretch(1)
+        empty_layout.addWidget(self.empty_icon, 0, Qt.AlignHCenter)
+        empty_layout.addWidget(self.empty_label)
+        empty_layout.addStretch(1)
+        self.empty_host.setVisible(False)
+        self._empty_icon_name = "check"
+        self._empty_text = ""
+        self._analysis_busy = False
+        self.busy_widget = AnalysisBusyWidget(self)
+        self.busy_widget.setVisible(False)
         self.content = QWidget()
         self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         content_layout = QVBoxLayout(self.content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         self._build_commit_controls()
         content_layout.addWidget(self.commit_bar)
-        content_layout.addWidget(self.commit_warning)
-        content_layout.addWidget(self.commit_error)
-        content_layout.addWidget(self.commit_message_row)
         content_layout.addWidget(self.tree, 1)
-        content_layout.addWidget(self.empty_label, 1)
+        content_layout.addWidget(self.empty_host, 1)
+        content_layout.addWidget(self.busy_widget, 1)
+        self.header_row = QWidget(self)
+        header_row_layout = QHBoxLayout(self.header_row)
+        header_row_layout.setContentsMargins(0, 0, 0, 0)
+        header_row_layout.setSpacing(8)
+        header_row_layout.addWidget(
+            self.directory_header, 0, Qt.AlignVCenter
+        )
+        self.header_action_host = QWidget(self.header_row)
+        self.header_action_host.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed
+        )
+        self.header_action_layout = QHBoxLayout(self.header_action_host)
+        self.header_action_layout.setContentsMargins(0, 0, 0, 0)
+        self.header_action_layout.setSpacing(0)
+        header_row_layout.addWidget(
+            self.header_action_host, 0, Qt.AlignVCenter
+        )
+        header_row_layout.addStretch(1)
+        self._header_action = None
+        self.alternate_host = QWidget(self)
+        self.alternate_host.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Expanding
+        )
+        self.alternate_layout = QVBoxLayout(self.alternate_host)
+        self.alternate_layout.setContentsMargins(0, 0, 0, 0)
+        self.alternate_layout.setSpacing(0)
+        self.alternate_host.setVisible(False)
+        self._alternate_widget = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 9, 12, 9)
-        layout.addWidget(self.directory_header, 0, Qt.AlignLeft)
+        layout.addWidget(self.header_row, 0)
         layout.addWidget(self.content, 1)
+        layout.addWidget(self.alternate_host, 1)
 
     def _build_commit_controls(self) -> None:
         self.commit_bar = QWidget()
+        self.commit_bar.setFixedHeight(34)
         commit_layout = QHBoxLayout(self.commit_bar)
         commit_layout.setContentsMargins(0, 0, 0, 0)
-        self.select_all_commit = QCheckBox("Seleccionar todos")
+        self.select_all_commit = QCheckBox(_compare_text("Seleccionar todos"))
         self.select_all_commit.setTristate(True)
         self.commit_count_label = QLabel("")
-        self.commit_button = QPushButton("Confirmar selección")
-        self.commit_button.setToolTip(
-            "Confirmar un commit con los archivos seleccionados en esta vista"
-        )
-        self.commit_button.setEnabled(False)
         commit_layout.addWidget(self.select_all_commit)
         commit_layout.addWidget(self.commit_count_label)
         commit_layout.addStretch(1)
-        commit_layout.addWidget(self.commit_button)
         self.commit_bar.setVisible(False)
-
-        self.commit_warning = QLabel()
-        self.commit_warning.setWordWrap(True)
-        self.commit_warning.setVisible(False)
-        self.commit_error = QLabel()
-        self.commit_error.setWordWrap(True)
-        self.commit_error.setVisible(False)
-        self.commit_error.setStyleSheet("color: #C0504D;")
-
-        self.commit_message_row = QWidget()
-        message_layout = QVBoxLayout(self.commit_message_row)
-        message_layout.setContentsMargins(0, 0, 0, 0)
-        top_row = QHBoxLayout()
-        self.commit_message_edit = QLineEdit()
-        self.commit_message_edit.setPlaceholderText("Mensaje del commit...")
-        self.commit_message_edit.setAccessibleName("Mensaje del commit")
-        self.commit_confirm_button = QPushButton("Confirmar")
-        self.commit_cancel_button = QPushButton("Cancelar")
-        top_row.addWidget(self.commit_message_edit, 1)
-        top_row.addWidget(self.commit_confirm_button)
-        top_row.addWidget(self.commit_cancel_button)
-        self.commit_include_staged = QCheckBox(
-            "Incluir archivos previamente preparados"
-        )
-        self.commit_include_staged.setVisible(False)
-        message_layout.addLayout(top_row)
-        message_layout.addWidget(self.commit_include_staged)
-        self.commit_message_row.setVisible(False)
 
         self.select_all_commit.stateChanged.connect(
             self.select_all_commit_changed
         )
-        self.commit_button.clicked.connect(self.commit_requested)
-        self.commit_confirm_button.clicked.connect(
-            lambda: self.commit_confirmed.emit(self.commit_message_edit.text())
-        )
-        self.commit_cancel_button.clicked.connect(self.commit_cancelled)
 
     def set_commit_mode(self, enabled: bool) -> None:
         self.commit_bar.setVisible(enabled)
-        if not enabled:
-            self.reset_commit_form()
 
     def set_commit_count(self, text: str) -> None:
         self.commit_count_label.setText(text)
-
-    def set_commit_enabled(self, enabled: bool) -> None:
-        self.commit_button.setEnabled(bool(enabled))
 
     def set_select_all_state(
         self, visible_eligible: set[str], selected: set[str]
@@ -247,49 +377,85 @@ class ComparisonPanel(QWidget):
             self.select_all_commit.setCheckState(Qt.CheckState.Unchecked)
         self.select_all_commit.blockSignals(False)
 
-    def set_commit_warning(self, text: str) -> None:
-        self.commit_warning.setText(text or "")
-        self.commit_warning.setVisible(bool(text))
+    def set_empty_message(
+        self, text: str = "", icon_name: str = "check"
+    ) -> None:
+        self._empty_text = text or ""
+        self._empty_icon_name = icon_name or "check"
+        self.empty_label.setText(self._empty_text)
+        self.empty_icon.setPixmap(
+            icons.icon(self._empty_icon_name).pixmap(QSize(26, 26))
+        )
+        if not self._analysis_busy and self._alternate_widget is None:
+            self.empty_label.setVisible(bool(self._empty_text))
+            self.empty_icon.setVisible(bool(self._empty_text))
+            self.empty_host.setVisible(bool(self._empty_text))
+            self.tree.setVisible(not self._empty_text)
 
-    def set_commit_error(self, text: str) -> None:
-        self.commit_error.setText(text or "")
-        self.commit_error.setVisible(bool(text))
+    def set_alternate_content(self, widget: QWidget | None) -> None:
+        """Host an existing page below the shared directory header."""
+        if widget is self._alternate_widget:
+            return
+        if self._alternate_widget is not None:
+            self.alternate_layout.removeWidget(self._alternate_widget)
+            self._alternate_widget.setVisible(False)
+        self._alternate_widget = widget
+        if widget is None:
+            self.alternate_host.setVisible(False)
+            self.content.setVisible(True)
+            if not self._analysis_busy:
+                self.empty_label.setVisible(bool(self._empty_text))
+                self.empty_icon.setVisible(bool(self._empty_text))
+                self.empty_host.setVisible(bool(self._empty_text))
+                self.tree.setVisible(not self._empty_text)
+            return
+        self.alternate_layout.addWidget(widget)
+        widget.setVisible(True)
+        self.alternate_host.setVisible(True)
+        self.content.setVisible(False)
 
-    def set_include_staged_visible(self, visible: bool) -> None:
-        self.commit_include_staged.setVisible(bool(visible))
-        if not visible:
-            self.commit_include_staged.setChecked(False)
+    def has_alternate_content(self) -> bool:
+        return self._alternate_widget is not None
 
-    def commit_include_staged_checked(self) -> bool:
-        return self.commit_include_staged.isChecked()
+    def set_analysis_busy(self, busy: bool) -> None:
+        self._analysis_busy = bool(busy)
+        self.busy_widget.set_active(self._analysis_busy)
+        if self._analysis_busy:
+            self.tree.setVisible(False)
+            self.empty_label.setVisible(False)
+            self.empty_icon.setVisible(False)
+            self.empty_host.setVisible(False)
+        elif self._alternate_widget is None:
+            self.empty_label.setVisible(bool(self._empty_text))
+            self.empty_icon.setVisible(bool(self._empty_text))
+            self.empty_host.setVisible(bool(self._empty_text))
+            self.tree.setVisible(not self._empty_text)
 
-    def set_commit_message_visible(self, visible: bool) -> None:
-        self.commit_message_row.setVisible(bool(visible))
+    def set_busy_caption(self, text: str) -> None:
+        self.busy_widget.set_caption(text)
 
-    def clear_commit_message(self) -> None:
-        self.commit_message_edit.clear()
+    def advance_analysis_activity(self) -> None:
+        if self._analysis_busy:
+            self.busy_widget.advance_animation()
 
-    def focus_commit_message(self) -> None:
-        self.commit_message_edit.setFocus()
-
-    def reset_commit_form(self) -> None:
-        self.commit_message_edit.clear()
-        self.commit_include_staged.setChecked(False)
-        self.commit_message_row.setVisible(False)
-        self.commit_warning.setVisible(False)
-        self.commit_error.setVisible(False)
-
-    def set_empty_message(self, text: str = "") -> None:
-        self.empty_label.setText(text or "")
-        self.empty_label.setVisible(bool(text))
-        self.tree.setVisible(not text)
+    def clear(self) -> None:
+        self.tree.setModel(None)
+        self.set_empty_message("")
+        self.set_commit_mode(False)
 
     def _refresh_folder_icon(self, *, force: bool = False) -> None:
         color = icons.current_color()
         if not force and color == self._folder_icon_color:
             return
         self._folder_icon_color = color
-        self.folder_icon.setPixmap(icons.icon("folder").pixmap(QSize(16, 16)))
+        self.folder_icon.setPixmap(icons.icon("folder").pixmap(QSize(18, 18)))
+        empty_icon = getattr(self, "empty_icon", None)
+        if empty_icon is not None:
+            empty_icon.setPixmap(
+                icons.icon(getattr(self, "_empty_icon_name", "check")).pixmap(
+                    QSize(26, 26)
+                )
+            )
 
     def _refresh_folder_icon_deferred(self) -> None:
         self._folder_icon_pending = False
@@ -310,6 +476,33 @@ class ComparisonPanel(QWidget):
     def set_reference_mode(self, enabled: bool = True) -> None:
         self.folder_icon.setVisible(enabled)
 
+    def set_operations_enabled(self, enabled: bool) -> None:
+        self.operations_enabled = bool(enabled)
+
+    def set_tree_enabled(self, enabled: bool) -> None:
+        self.tree_enabled = bool(enabled)
+
+    def set_legacy_actions_enabled(self, enabled: bool) -> None:
+        self.legacy_actions_enabled = bool(enabled)
+
+    def set_incorporate_enabled(self, enabled: bool) -> None:
+        self.incorporate_enabled = bool(enabled)
+
+    def set_engine_copy_eligibility(
+        self, keys: set[tuple[str, str]]
+    ) -> None:
+        self.engine_copy_eligible_keys = set(keys)
+
+    def set_header_action(self, widget: QWidget) -> None:
+        """Place an action beside the directory tag, outside its surface."""
+        if self._header_action is widget:
+            return
+        if self._header_action is not None:
+            self.header_action_layout.removeWidget(self._header_action)
+            self._header_action.setVisible(False)
+        self._header_action = widget
+        self.header_action_layout.addWidget(widget, 0, Qt.AlignVCenter)
+
     def set_header_extra(self, widget: QWidget, stretch: int = 2) -> None:
         if self._header_extra is not None:
             self.header.removeWidget(self._header_extra)
@@ -318,6 +511,10 @@ class ComparisonPanel(QWidget):
 
     def set_model(self, model) -> None:
         self.tree.setModel(model)
+        if self.checkable_delegate is not None:
+            self.checkable_delegate.bind_model(model)
+        if self.temporal_indicator_delegate is not None:
+            self.temporal_indicator_delegate.bind_model(model)
         self._apply_widths()
 
     def _apply_widths(self) -> None:
@@ -325,7 +522,7 @@ class ComparisonPanel(QWidget):
         header = self.tree.header()
         header.setMinimumSectionSize(70)
         header.setVisible(True)
-        if self.is_dev:
+        if self.is_master:
             self.tree.setColumnHidden(1, True)
             header.setSectionResizeMode(0, QHeaderView.Interactive)
             header.setSectionResizeMode(1, QHeaderView.Interactive)
@@ -342,11 +539,6 @@ class ComparisonPanel(QWidget):
             self.tree.setColumnWidth(1, 180)
             self.tree.setColumnWidth(2, 140)
 
-    def clear(self) -> None:
-        self.tree.setModel(None)
-        self.set_empty_message("")
-        self.set_commit_mode(False)
-
     def _resolve(self, index):
         """Ruta relativa resolvida desde el índice proxy (fuente)."""
         model = self.tree.model()
@@ -361,45 +553,80 @@ class ComparisonPanel(QWidget):
 
     def _open_context_menu(self, pos) -> None:
         index = self.tree.indexAt(pos)
-        if index.isValid():
-            menu = QMenu(self)
-            resolved = self._resolve(index)
-            if resolved is None:
-                return
-            rel, is_dir, row = resolved
-            side = "dev" if self.is_dev else "repo"
-            if not is_dir and row is not None:
-                copy_action = menu.addAction(
+        menu = self._context_menu_for_index(index)
+        if menu is not None:
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _context_menu_for_index(self, index) -> QMenu | None:
+        if not index.isValid():
+            return None
+        menu = QMenu(self)
+        resolved = self._resolve(index)
+        if resolved is None:
+            return None
+        rel, is_dir, row = resolved
+        side = SIDE_MASTER if self.is_master else SIDE_REFERENCE
+        if (
+            self.operations_enabled
+            and self.legacy_actions_enabled
+            and not is_dir
+            and row is not None
+        ):
+            copy_action = menu.addAction(
+                f"Copiar a {self._copy_target_name(row, side)}"
+            )
+            copy_key = (
+                selection_key_for(row)
+                if side == SIDE_MASTER
+                else self._reverse_copy_key(row)
+            )
+            copy_action.setEnabled(copy_key is not None)
+            copy_action.triggered.connect(
+                lambda: self.copy_requested.emit(row, side)
+            )
+        if (
+            self.operations_enabled
+            and not is_dir
+            and row is not None
+        ):
+            key = selection_key_for(row)
+            if key is not None and key in self.engine_copy_eligible_keys:
+                engine_copy = menu.addAction(
                     f"Copiar a {self._copy_target_name(row, side)}"
                 )
-                copy_key = (
-                    selection_key_for(row)
-                    if side == "dev"
-                    else self._reverse_copy_key(row)
+                engine_copy.triggered.connect(
+                    lambda: self.engine_copy_requested.emit(row, side)
                 )
-                copy_action.setEnabled(copy_key is not None)
-                copy_action.triggered.connect(
-                    lambda: self.copy_requested.emit(row, side)
+        if (
+            self.operations_enabled
+            and self.tree_enabled
+            and is_dir
+            and row is not None
+        ):
+            tree_action = menu.addAction(_compare_text("Planificar árbol nuevo…"))
+            tree_action.triggered.connect(
+                lambda: self.plan_tree_requested.emit(row, side)
+            )
+            menu.addSeparator()
+        open_action = menu.addAction(_compare_text("Abrir en explorador"))
+        open_action.triggered.connect(lambda: self._open_in_explorer(rel, is_dir))
+        menu.addAction(_compare_text("Excluir")).triggered.connect(lambda: self.exclude_requested.emit(rel))
+        if self.operations_enabled and not is_dir and row is not None:
+            menu.addSeparator()
+            if self._discard_candidate(row):
+                discard_action = menu.addAction(_home_text("Descartar cambios de Git…"))
+                discard_action.triggered.connect(
+                    lambda: self.discard_requested.emit(row, side)
                 )
-            open_action = menu.addAction("Abrir en explorador")
-            open_action.triggered.connect(lambda: self._open_in_explorer(rel, is_dir))
-            menu.addAction("Excluir").triggered.connect(lambda: self.exclude_requested.emit(rel))
-            if not is_dir and row is not None:
-                menu.addSeparator()
-                if self._discard_candidate(row):
-                    discard_action = menu.addAction("Descartar cambios de Git…")
-                    discard_action.triggered.connect(
-                        lambda: self.discard_requested.emit(row, side)
-                    )
-                delete_action = menu.addAction("Eliminar…")
-                delete_action.triggered.connect(
-                    lambda: self.delete_requested.emit(row, side)
-                )
-            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            delete_action = menu.addAction(_home_text("Eliminar…"))
+            delete_action.triggered.connect(
+                lambda: self.delete_requested.emit(row, side)
+            )
+        return menu
 
     def _copy_target_name(self, row, side: str) -> str:
         win = self.window()
-        if side == "repo":
+        if side == SIDE_REFERENCE:
             root = getattr(win, "meta", {}).get("dev", "")
         elif hasattr(win, "_repo_root_for"):
             root = win._repo_root_for(row.destination)
@@ -409,7 +636,7 @@ class ComparisonPanel(QWidget):
             name = os.path.basename(os.path.normpath(root))
             if name:
                 return name
-        return "Dev" if side == "repo" else (row.destination or "referencia")
+        return "Maestro" if side == SIDE_REFERENCE else (row.destination or "referencia")
 
     @staticmethod
     def _reverse_copy_key(row):
@@ -437,10 +664,10 @@ class ComparisonPanel(QWidget):
         meta = getattr(win, "meta", None)
         if not meta:
             return ""
-        if self.is_dev:
+        if self.is_master:
             return meta.get("dev", "")
         proxy = self.tree.model()
-        if proxy is not None and getattr(proxy, "physical_side", "") == "repo":
+        if proxy is not None and getattr(proxy, "physical_side", "") == SIDE_REFERENCE:
             return getattr(proxy, "repo_root", "")
         return meta.get("principal", "")
 

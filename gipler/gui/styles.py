@@ -6,10 +6,14 @@ evitar QSS duplicado en cada pestaña.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QToolButton
 
 from gipler.gui.theme import PALETTES, load_preference
+
+
+def _nav_text(source: str) -> str:
+    return QCoreApplication.translate("Gipler.Navigation", source)
 
 RADIUS_PANEL = 10
 RADIUS_CONTROL = 6
@@ -18,6 +22,7 @@ PADDING_PANEL = 12
 PADDING_SECTION = 12
 SPACING_SECTION = 10
 CONTROL_HEIGHT = 32
+TOOLBAR_COMBO_WIDTH = 220
 
 
 def palette(theme: str | None = None) -> dict[str, str]:
@@ -96,7 +101,7 @@ def make_context_label(text: str = "") -> QLabel:
     font = label.font()
     font.setPointSizeF(font.pointSizeF() + 0.5)
     label.setFont(font)
-    label.setAccessibleName("Información contextual")
+    label.setAccessibleName(_nav_text("Información contextual"))
     return label
 
 
@@ -108,7 +113,75 @@ QLabel {{ color: {p['texto']}; }}
 QLabel#sectionTitle {{ color: {p['texto']}; font-size: 13px; font-weight: 700; }}
 QLabel#contextLabel {{ color: {p['texto2']}; font-size: 11px; padding: 4px 8px; }}
 QLabel#contextInfoLabel {{ color: {p['texto2']}; font-size: 12px; font-weight: 500; padding: 4px 8px; }}
-QLabel#emptyState {{ color: {p['texto2']}; font-size: 12px; background: transparent; }}
+QLabel#viewIdentityLabel {{ color: {p['texto2']}; font-size: 12px; font-weight: 500; padding: 4px 8px; }}
+QFrame#viewIdentitySeparator {{ background: {p['borde']}; border: none; }}
+QLabel#emptyState {{ color: {p['texto2']}; font-size: 12px; font-weight: 500; background: transparent; }}
+QLabel#emptyStateTitle {{ color: {p['texto2']}; font-size: 13px; font-weight: 600; background: transparent; }}
+QLabel#emptyStateDetail {{ color: {p['texto2']}; font-size: 11px; font-weight: 400; background: transparent; }}
+QFrame#syncEntryRow, QFrame#syncExcludedRow {{
+    background: {p['panel2']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+QFrame#syncExcludedRow {{ background: transparent; }}
+QLabel#syncEntryName {{ color: {p['texto']}; font-weight: 600; }}
+QLabel#syncEntryPath, QLabel#syncEntryReason {{ color: {p['texto2']}; }}
+QLabel#syncEntryAction {{ color: {p['texto']}; font-weight: 600; }}
+QLabel#syncEntryState {{ color: {p['texto2']}; }}
+QPushButton#syncAuthorizeButton {{
+    background: {p['acento']}; color: #FFF; border: 1px solid {p['acento']};
+    border-radius: {RADIUS_CONTROL}px; padding: 7px 14px; font-weight: 600;
+}}
+QPushButton#syncAuthorizeButton:hover {{ border-color: {p['texto']}; }}
+QPushButton#syncAuthorizeButton:disabled {{
+    background: {p['panel2']}; color: {p['texto2']}; border-color: {p['borde']};
+}}
+QFrame#planOperationRow {{
+    background: {p['panel2']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+QFrame#planOperationDetail {{ background: transparent; border: none; }}
+QLabel#planOperationName {{ color: {p['texto']}; font-weight: 600; }}
+QLabel#planOperationPath {{ color: {p['texto2']}; }}
+QLabel#planOperationAction {{ color: {p['texto']}; font-weight: 600; }}
+QLabel#planOperationState {{ color: {p['texto2']}; }}
+QLabel#planOperationBlockers {{ color: {p['acento']}; font-weight: 600; }}
+QLabel#planOperationTechnical {{ color: {p['texto2']}; }}
+QLabel#planSummary {{ color: {p['texto']}; font-weight: 600; }}
+QLabel#planInfo {{ color: {p['texto2']}; }}
+QLabel#planSelectionLabel {{ color: {p['texto2']}; }}
+QPushButton#planInfoToggle, QPushButton#planDetailButton {{
+    background: transparent; color: {p['texto2']}; border: none; padding: 2px 4px;
+}}
+QPushButton#planInfoToggle:hover, QPushButton#planDetailButton:hover {{
+    color: {p['acento']};
+}}
+QPushButton#planBatchAuthorizeButton {{
+    background: {p['acento']}; color: #FFF; border: 1px solid {p['acento']};
+    border-radius: {RADIUS_CONTROL}px; padding: 7px 12px; font-weight: 600;
+}}
+QPushButton#planBatchAuthorizeButton:disabled {{
+    background: {p['panel2']}; color: {p['texto2']}; border-color: {p['borde']};
+}}
+QPushButton#planSelectCompatibleButton {{
+    background: transparent; color: {p['acento']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px; padding: 7px 12px;
+}}
+QFrame#modeActionBar {{
+    background: {p['panel']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+QLabel#modeStatusLabel {{ color: {p['texto2']}; }}
+QPushButton#modePrimaryButton {{
+    background: {p['acento']}; color: #FFF; border: 1px solid {p['acento']};
+    border-radius: {RADIUS_CONTROL}px; padding: 7px 12px; font-weight: 600;
+}}
+QPushButton#modePrimaryButton:disabled {{
+    background: {p['panel2']}; color: {p['texto2']}; border-color: {p['borde']};
+}}
+QPushButton#modeExitButton {{
+    background: transparent; color: {p['texto2']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px; padding: 7px 12px;
+}}
 QLabel#aboutVersion {{ color: {p['texto2']}; font-size: 12px; }}
 QLabel#aboutDescription {{ color: {p['texto']}; font-size: 12px; }}
 QLabel#aboutLicense {{ color: {p['texto2']}; font-size: 11px; }}
@@ -195,8 +268,37 @@ QScrollBar::handle:horizontal {{ background: {p['borde']}; border-radius: 5px; m
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QTabWidget::pane {{ background: transparent; border: none; }}
 QToolBar#navigationToolbar {{ background: transparent; border: none; padding: 0px 8px; }}
+QFrame#comparisonContextSeparator {{ background: {p['borde']}; border: none; }}
 QFrame#inicioContext, QFrame#referenceControls {{
+    background: {p['panel2']}; border: none; border-radius: 0px;
+}}
+QFrame#workspaceCard {{
     background: {p['panel2']}; border: 1px solid {p['borde']}; border-radius: {RADIUS_PANEL}px;
+}}
+QFrame#workspaceCardActive {{
+    background: {p['panel']}; border: 1px solid {p['acento']}; border-radius: {RADIUS_PANEL}px;
+}}
+QFrame#workspaceDivider {{ background: {p['borde']}; border: none; }}
+QLabel#workspaceName {{ color: {p['texto']}; font-size: 14px; font-weight: 700; }}
+QLabel#workspaceMeta {{ color: {p['texto2']}; font-size: 11px; }}
+QLabel#workspacePath {{ color: {p['texto2']}; font-size: 11px; }}
+QLabel#workspaceActiveBadge {{ color: {p['acento']}; font-size: 10px; font-weight: 700; }}
+QLabel#workspaceInactiveBadge {{ color: {p['texto2']}; font-size: 10px; font-weight: 600; }}
+QLabel#workspaceSectionTitle {{ color: {p['texto']}; font-size: 13px; font-weight: 700; }}
+QLabel#workspaceStepTitle {{ color: {p['texto']}; font-size: 16px; font-weight: 700; }}
+QLabel#workspaceStepSubtitle {{ color: {p['texto2']}; font-size: 12px; }}
+QLabel#workspaceError {{ color: #C0504D; font-size: 11px; }}
+QLabel#workspaceSummary {{ color: {p['texto']}; font-size: 12px; }}
+QPushButton#workspaceAddButton {{ border-color: {p['acento']}; }}
+QLabel#settingsDialogTitle {{ color: {p['texto']}; font-size: 16px; font-weight: 700; }}
+QLabel#settingsSectionTitle {{ color: {p['texto']}; font-size: 12px; font-weight: 600; }}
+QFrame#settingsSectionSeparator {{ background: {p['borde']}; border: none; }}
+QPushButton#inspectionBackButton, QPushButton#inspectionAccessButton {{
+    background: transparent; color: {p['texto2']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px; padding: 6px 10px; font-size: 11px; font-weight: 600;
+}}
+QPushButton#inspectionBackButton:hover, QPushButton#inspectionAccessButton:hover {{
+    color: {p['acento']}; border-color: {p['acento']};
 }}
 QTabBar {{
     background: transparent; border: none; border-bottom: 1px solid {p['borde']};

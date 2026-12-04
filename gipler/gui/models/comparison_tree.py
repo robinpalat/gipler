@@ -9,10 +9,17 @@ repositorio se representa por el eje A, sin fusionar ejes.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QAbstractItemModel, QCoreApplication, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor
 
-from gipler.report import markers, state_detail, tooltip_text, warnings_text
+from gipler.gui import icons
+from gipler.report import (
+    display_axis_b,
+    markers,
+    state_detail,
+    tooltip_text,
+    warnings_text,
+)
 from gipler.selection import selection_key_for
 
 
@@ -39,6 +46,10 @@ STATE_COLORS = {
     "ambiguous": "#e8710a",           # naranja (ambiguo/sin determinar)
     "not_comparable": "#8E5CB8",      # violeta (sin hash comparable)
 }
+TEMPORAL_INDICATOR_ROLE = Qt.UserRole + 2
+ABSENCE_INDICATOR_ROLE = Qt.UserRole + 3
+TEMPORAL_TOOLTIP = "Fecha de modificación posterior a la última instantánea PSR"
+
 AMBIGUOUS_INCIDENCES = {
     "status_unrecognized",
     "status_development",
@@ -46,7 +57,6 @@ AMBIGUOUS_INCIDENCES = {
     "unknown_owner",
     "ambiguous",
 }
-
 
 def color_for_row(row, theme: str = "oscuro") -> str:
     """Prioridad visual: ambigüedad > estados eje A; tonos por tema."""
@@ -62,7 +72,6 @@ def color_for_row(row, theme: str = "oscuro") -> str:
         incidences.discard("shared_file")
     if (
         not row.owner
-        or row.owner == "sin determinar"
         or (AMBIGUOUS_INCIDENCES & incidences)
     ):
         return semantic(theme, "ambiguous")
@@ -84,6 +93,7 @@ class ComparisonTreeModel(QAbstractItemModel):
         self.semantic_theme = "oscuro"
         self._root = Node("", "")
         self._rows: list = []
+        self._nodes_by_path: dict[str, Node] = {}
         if rows is not None:
             self.set_rows(rows, destination)
 
@@ -99,8 +109,82 @@ class ComparisonTreeModel(QAbstractItemModel):
         self._build()
         self.endResetModel()
 
+    def update_rows(self, rows: list, destination: str | None = None) -> bool:
+        """Actualiza las filas existentes sin reconstruir el árbol si es posible.
+
+        Devuelve ``True`` cuando cambió el conjunto de rutas y fue necesario
+        reconstruir la estructura. Las actualizaciones de estado sobre las
+        mismas rutas solo emiten ``dataChanged`` para las filas afectadas.
+        """
+        filtered = (
+            list(rows)
+            if destination is None
+            else [r for r in rows if r.destination == destination]
+        )
+        current_paths = {r.path for r in self._rows}
+        incoming_paths = {r.path for r in filtered}
+        if destination != self.destination or current_paths != incoming_paths:
+            self.set_rows(filtered, destination)
+            return True
+        by_path = {r.path: r for r in filtered}
+        self._rows = filtered
+        changed: list[Node] = []
+        for path, new_row in by_path.items():
+            node = self._nodes_by_path.get(path)
+            if node is None:
+                continue
+            if node.row != new_row:
+                changed.append(node)
+            node.row = new_row
+        self._emit_nodes_changed(
+            changed,
+            [
+                Qt.DisplayRole,
+                Qt.ForegroundRole,
+                Qt.ToolTipRole,
+                Qt.CheckStateRole,
+                TEMPORAL_INDICATOR_ROLE,
+                ABSENCE_INDICATOR_ROLE,
+            ],
+            last_column=self.columnCount() - 1,
+        )
+        return False
+
+    def _emit_nodes_changed(
+        self, nodes: list[Node], roles: list[int], last_column: int = 0
+    ) -> None:
+        """Emite ``dataChanged`` agrupando nodos hermanos contiguos."""
+        if not nodes:
+            return
+        groups: dict[Node | None, list[int]] = {}
+        for node in nodes:
+            groups.setdefault(node.parent, []).append(node.pos)
+        for parent, positions in groups.items():
+            positions.sort()
+            if parent is None or parent is self._root:
+                parent_index = QModelIndex()
+            else:
+                parent_index = self.createIndex(parent.pos, 0, parent)
+            start = previous = positions[0]
+            for position in positions[1:]:
+                if position == previous + 1:
+                    previous = position
+                    continue
+                self.dataChanged.emit(
+                    self.index(start, 0, parent_index),
+                    self.index(previous, last_column, parent_index),
+                    roles,
+                )
+                start = previous = position
+            self.dataChanged.emit(
+                self.index(start, 0, parent_index),
+                self.index(previous, last_column, parent_index),
+                roles,
+            )
+
     def _build(self) -> None:
         self._root = Node("", "")
+        self._nodes_by_path = {}
         for r in self._rows:
             parts = [p for p in r.path.split("/") if p]
             node = self._root
@@ -116,11 +200,31 @@ class ComparisonTreeModel(QAbstractItemModel):
                         parent=node, pos=len(node.children),
                     )
                 node = node.children[part]
+                if not last:
+                    node.is_dir = True
+                if last:
+                    node.row = r
+                    node.is_dir = node.is_dir or self._row_is_dir(r)
+                    self._nodes_by_path[cur] = node
 
     def _node_for(self, index: QModelIndex) -> Node:
         if not index.isValid():
             return self._root
         return index.internalPointer()
+
+    @staticmethod
+    def _row_is_dir(row) -> bool:
+        for meta in (
+            getattr(row, "meta_a", None),
+            getattr(row, "meta_b", None),
+        ):
+            if meta is None or not getattr(meta, "exists", False):
+                continue
+            if str(getattr(meta, "kind", "") or "").casefold() in {
+                "dir", "directory",
+            }:
+                return True
+        return False
 
     # -- QAbstractItemModel -------------------------------------------
     def hasChildren(self, parent: QModelIndex = QModelIndex()) -> bool:
@@ -151,9 +255,31 @@ class ComparisonTreeModel(QAbstractItemModel):
         node = self._node_for(index)
         if role == Qt.UserRole + 1:
             return node.path
+        if role == TEMPORAL_INDICATOR_ROLE:
+            if (
+                index.column() == 0
+                and node.row is not None
+                and not node.is_dir
+                and getattr(node.row, "axis_a", "") == "modified_in_dev"
+                and getattr(node.row, "temporal_state", "")
+                == "MASTER_APPARENTLY_NEWER"
+            ):
+                from gipler.gui.theme import semantic
+
+                return QColor(semantic(self.semantic_theme, "modified_in_dev"))
+            return None
         if role == Qt.ToolTipRole:
             if node.row is not None:
-                return tooltip_text(node.row)
+                text = tooltip_text(node.row)
+                if (
+                    getattr(node.row, "axis_a", "") == "modified_in_dev"
+                    and getattr(node.row, "temporal_state", "")
+                    == "MASTER_APPARENTLY_NEWER"
+                ):
+                    text = f"{text}\n" + QCoreApplication.translate(
+                        "Gipler.Compare", TEMPORAL_TOOLTIP
+                    )
+                return text
             return node.path
         if role == Qt.CheckStateRole:
             if index.column() == 0 and node.row is not None:
@@ -168,6 +294,11 @@ class ComparisonTreeModel(QAbstractItemModel):
                 key = selection_key_for(node.row)
                 if key is None:
                     return None
+                if (
+                    self.eligible_keys is not None
+                    and key not in self.eligible_keys
+                ):
+                    return None
                 return Qt.Checked if key in self.checked_keys else Qt.Unchecked
             return None
         if role == Qt.ForegroundRole and index.column() == 0 and node.row is not None:
@@ -175,13 +306,18 @@ class ComparisonTreeModel(QAbstractItemModel):
             if color:
                 return QColor(color)
             return None
+        if role == Qt.DecorationRole and index.column() == 0:
+            if node.is_dir:
+                return icons.icon("folder")
+            return None
         if role == Qt.DisplayRole:
             if index.column() == 0:
                 m = markers(node.row) if node.row is not None else ""
                 return f"{node.name} {m}" if m else node.name
             if node.row is not None and index.column() == 1:
                 detail = state_detail(node.row)
-                return f"{node.row.axis_b} · {detail}" if detail else node.row.axis_b
+                axis_b = display_axis_b(node.row.axis_b)
+                return f"{axis_b} · {detail}" if detail else axis_b
             if node.row is not None and index.column() == 2:
                 return warnings_text(node.row)
         return None
@@ -189,7 +325,10 @@ class ComparisonTreeModel(QAbstractItemModel):
     def headerData(self, section: int, orientation, role: int = Qt.DisplayRole):
         if role != Qt.DisplayRole or orientation != Qt.Horizontal:
             return None
-        return ["Nombre", "Estado", "Advertencias"][section]
+        return tuple(
+            QCoreApplication.translate("Gipler.Compare", text)
+            for text in ("Nombre", "Estado", "Advertencias")
+        )[section]
 
     def setData(self, index: QModelIndex, value, role: int = Qt.EditRole) -> bool:
         if role != Qt.CheckStateRole or not index.isValid():
@@ -245,29 +384,72 @@ class ComparisonTreeModel(QAbstractItemModel):
         return base
 
     def set_commit_eligible(self, paths) -> None:
-        self.commit_eligible = set(paths)
-        self.clear_commit_selection()
+        new_eligible = set(paths)
+        changed = self.commit_eligible ^ new_eligible
+        old_selected = set(self.commit_selected)
+        self.commit_eligible = new_eligible
+        self.commit_selected.difference_update(
+            old_selected - new_eligible
+        )
+        nodes = [
+            self._nodes_by_path[path]
+            for path in changed
+            if path in self._nodes_by_path
+        ]
+        self._emit_nodes_changed(
+            nodes, [Qt.CheckStateRole]
+        )
+        if old_selected != self.commit_selected:
+            self.commit_selection_changed.emit(
+                set(self.commit_selected)
+            )
 
     def clear_commit_selection(self) -> None:
+        old_selected = self.commit_selected
+        if not old_selected:
+            return
         self.commit_selected = set()
-        self._emit_commit_data_changed()
+        nodes = [
+            self._nodes_by_path[path]
+            for path in old_selected
+            if path in self._nodes_by_path
+            and path in self.commit_eligible
+        ]
+        self._emit_nodes_changed(
+            nodes, [Qt.CheckStateRole]
+        )
+        self.commit_selection_changed.emit(set(self.commit_selected))
 
     def add_commit_paths(self, paths) -> None:
-        self.commit_selected.update(paths)
-        self._emit_commit_data_changed()
+        added = set(paths) - self.commit_selected
+        if not added:
+            return
+        self.commit_selected.update(added)
+        nodes = [
+            self._nodes_by_path[path]
+            for path in added
+            if path in self._nodes_by_path
+            and path in self.commit_eligible
+        ]
+        self._emit_nodes_changed(
+            nodes, [Qt.CheckStateRole]
+        )
+        self.commit_selection_changed.emit(set(self.commit_selected))
 
     def remove_commit_paths(self, paths) -> None:
-        self.commit_selected.difference_update(paths)
-        self._emit_commit_data_changed()
-
-    def _emit_commit_data_changed(self) -> None:
-        def walk(parent: QModelIndex) -> None:
-            for row in range(self.rowCount(parent)):
-                index = self.index(row, 0, parent)
-                self.dataChanged.emit(index, index, [Qt.CheckStateRole])
-                walk(index)
-
-        walk(QModelIndex())
+        removed = self.commit_selected & set(paths)
+        if not removed:
+            return
+        self.commit_selected.difference_update(removed)
+        nodes = [
+            self._nodes_by_path[path]
+            for path in removed
+            if path in self._nodes_by_path
+            and path in self.commit_eligible
+        ]
+        self._emit_nodes_changed(
+            nodes, [Qt.CheckStateRole]
+        )
         self.commit_selection_changed.emit(set(self.commit_selected))
 
     def node_at(self, index: QModelIndex) -> Node:
