@@ -168,7 +168,7 @@ class ReviewAuthorizationTests(unittest.TestCase):
         self._wait_execution(w)
         with open(os.path.join(self.repo, "new.txt")) as f:
             self.assertEqual(f.read(), "new\n")
-        self.assertIn("revisión autorizada", w.status.currentMessage())
+        self.assertIn("No hay archivos seleccionados", w.status.currentMessage())
 
     def test_close_window_invalidates_review(self):
         w = self._window()

@@ -85,10 +85,20 @@ class NewFileAssignmentGuiTests(unittest.TestCase):
         return window._profile_admin_pages["indeterminados"]
 
     @staticmethod
-    def _item_for_path(page, path):
-        for index in range(page.list.count()):
-            item = page.list.item(index)
-            entry = item.data(Qt.UserRole)
+    def _tree_items(page):
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+        iterator = QTreeWidgetItemIterator(page.list)
+        items = []
+        while iterator.value() is not None:
+            items.append(iterator.value())
+            iterator += 1
+        return items
+
+    @classmethod
+    def _item_for_path(cls, page, path):
+        for item in cls._tree_items(page):
+            entry = item.data(0, Qt.UserRole)
             if getattr(entry, "path", None) == path:
                 return item
         return None
@@ -187,18 +197,18 @@ class NewFileAssignmentGuiTests(unittest.TestCase):
     def test_indeterminate_section_is_distinct_and_green(self):
         window = self._window()
         page = self._indeterminate_page(window)
-        items = [page.list.item(i) for i in range(page.list.count())]
+        items = self._tree_items(page)
         header = next(
-            item for item in items if item.text() == "Archivos nuevos"
+            item for item in items if item.text(0) == "Archivos nuevos"
         )
         self.assertEqual(header.flags(), Qt.NoItemFlags)
         item = self._item_for_path(page, "hola.txt")
         self.assertIsNotNone(item)
-        self.assertIn("[Nuevo sin asignar]", item.text())
+        self.assertIn("[Nuevo sin asignar]", item.text(0))
         from gipler.gui.theme import load_preference, semantic
 
         self.assertEqual(
-            item.foreground().color().name(),
+            item.foreground(0).color().name(),
             semantic(load_preference(), "new_in_dev").lower(),
         )
 

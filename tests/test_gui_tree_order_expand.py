@@ -31,7 +31,7 @@ class TreeOrderingAndExpansionTests(unittest.TestCase):
             _row("z-folder/a-folder/new.txt", "new_in_dev"),
             _row("adir/changed.txt", "modified_in_dev"),
             _row("m-folder/warning.txt", incidences=("shared_file",)),
-            Row("x-folder/ambiguous.txt", "sin determinar", "principal",
+            Row("x-folder/ambiguous.txt", "", "principal",
                 "identical", "tracked_clean", []),
             _row("addons/changed.txt", "modified_in_dev", "addons"),
             _row("addons/quiet/nothing.txt", destination="addons"),

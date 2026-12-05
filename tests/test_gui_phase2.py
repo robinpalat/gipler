@@ -11,14 +11,25 @@ from PySide6.QtWidgets import QApplication
 
 from gipler.gui.models.comparison_tree import ComparisonTreeModel
 from gipler.gui.models.filter_model import visible_file_count
-from gipler.report import Row
+from gipler.report import Row, RowMeta
 from .helpers import make_profile_window
 
 app = QApplication.instance() or QApplication([])
 
 
 def _row(path, a, b, owner="núcleo", dest="principal", inc=()):
-    return Row(path, owner, dest, a, b, list(inc))
+    return Row(
+        path,
+        owner,
+        dest,
+        a,
+        b,
+        list(inc),
+        meta_a=RowMeta(exists=True, kind="file"),
+        meta_b=RowMeta(
+            exists=b not in ("untracked", "ignored"), kind="file"
+        ),
+    )
 
 
 ROWS = [
@@ -77,49 +88,49 @@ class Phase2ModelTests(unittest.TestCase):
 
     def test_filters_combined_and_counters(self):
         w = self._window()
-        w.axis_a_box.setCurrentText("modified_in_dev")
+        w.axis_a_box.setCurrentIndex(
+            w.axis_a_box.findData("modified_in_dev")
+        )
+        app.processEvents()
         self.assertEqual(visible_file_count(w.proxy), 1)
-        w.axis_a_box.setCurrentText("todos")
-        w.axis_b_box.setCurrentText("tracked_modified")
+        w.axis_a_box.setCurrentIndex(w.axis_a_box.findData("todos"))
+        w.axis_b_box.setCurrentIndex(w.axis_b_box.findData("incidencias"))
+        app.processEvents()
         self.assertEqual(visible_file_count(w.proxy), 1)
-        w.axis_b_box.setCurrentText("todos")
-        w.incidences_box.setChecked(True)
-        self.assertEqual(visible_file_count(w.proxy), 1)
-        w.incidences_box.setChecked(False)
+        w.axis_b_box.setCurrentIndex(w.axis_b_box.findData("todos"))
         w.search_edit.setText("mod.sh")
+        app.processEvents()
         self.assertEqual(visible_file_count(w.proxy), 1)
 
     def test_toolbar_filter_selector_preserves_each_original_axis_b_filter(self):
         w = self._window()
         w.show()
-        w._show_compare("principal")
+        w._show_diferencias()
         app.processEvents()
         self.assertTrue(w.axis_b_box.isVisible())
         self.assertEqual(w.axis_b_box.currentData(), "todos")
         expected = {
-            "todos": 5,
-            "tracked_modified": 1,
-            "tracked_clean": 2,
-            "untracked": 1,
-            "ignored": 1,
+            "todos": 3,
+            "archivos": 3,
+            "directorios": 0,
+            "enlaces": 0,
+            "permisos": 0,
+            "incidencias": 0,
         }
         for key, count in expected.items():
             index = w.axis_b_box.findData(key)
             self.assertGreaterEqual(index, 0)
             w.axis_b_box.setCurrentIndex(index)
-            self.assertEqual(w.proxy.axis_b, None if key == "todos" else key)
+            app.processEvents()
             self.assertEqual(visible_file_count(w.proxy), count, key)
         w.axis_b_box.setCurrentIndex(w.axis_b_box.findData("todos"))
-        w.incidences_box.setChecked(True)
-        self.assertEqual(visible_file_count(w.proxy), 1)
-        w.incidences_box.setChecked(False)
-        w.owner_box.setCurrentText("Podcasts")
-        self.assertEqual(w.proxy.owner, "Podcasts")
-        self.assertEqual(visible_file_count(w.proxy), 1)
+        app.processEvents()
+        self.assertEqual(visible_file_count(w.proxy), 3)
 
     def test_search_and_owner(self):
         w = self._window()
         w.search_edit.setText("img.11")
+        app.processEvents()
         self.assertEqual(visible_file_count(w.proxy), 1)
 
     def test_three_tabs_switch(self):
@@ -132,7 +143,7 @@ class Phase2ModelTests(unittest.TestCase):
     def test_explorer_columns_keep_internal_states_across_destinations(self):
         w = self._window()
         w.resize(1440, 900)
-        w._show_compare("principal")
+        w._show_diferencias()
         app.processEvents()
         self.assertEqual(w.dev_panel.tree.model().columnCount(), 3)
         self.assertEqual(w.dest_panel.tree.model().columnCount(), 3)

@@ -9,10 +9,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
 from gipler.gui.comparison_window import ComparisonWindow
+from gipler.gui.summary_panel import SummaryPanel
 from gipler.report import Row
 from .helpers import make_profile_window
 
@@ -27,6 +29,12 @@ SOURCES = [
 def _row(path, axis_a="modified_in_dev", axis_b="tracked_clean",
          destination="principal", incidences=()):
     return Row(path, "núcleo", destination, axis_a, axis_b, list(incidences))
+
+
+def _plain_text(html: str) -> str:
+    document = QTextDocument()
+    document.setHtml(html)
+    return document.toPlainText()
 
 
 class HomeInteractionsTests(unittest.TestCase):
@@ -46,7 +54,7 @@ class HomeInteractionsTests(unittest.TestCase):
             _row("addon/orphan.py", axis_a="missing_in_dev", destination="addons"),
             _row("only-dev.txt", axis_a="new_in_dev", axis_b="untracked"),
             _row("only-repo.txt", axis_a="missing_in_dev"),
-            _row("uncertain.txt", axis_a="modified_in_dev", destination="sin determinar"),
+            _row("uncertain.txt", axis_a="modified_in_dev", destination=""),
         ]
         self._write(self.dev, "dirA/shared.txt", "dev A")
         self._write(self.principal, "dirA/shared.txt", "repo A")
@@ -92,15 +100,16 @@ class HomeInteractionsTests(unittest.TestCase):
         dev_root = self.window.profile.work_dir
         repo_root = self.window.meta["principal"]
         self.assertTrue(panel.file_info.alignment() & Qt.AlignTop)
-        text = panel.file_info.text()
+        text = _plain_text(panel.file_info.text())
         self.assertIn("Ruta relativa: dirA/shared.txt", text)
-        self.assertIn("Estado A: modified_in_dev", text)
-        self.assertIn("Estado B: tracked_clean", text)
+        self.assertIn("Modificado", text)
+        self.assertIn("Sin cambios", text)
         self.assertIn(os.path.join(dev_root, "dirA/shared.txt"), text)
         self.assertIn(os.path.join(repo_root, "dirA/shared.txt"), text)
-        self.assertIn("tamaño=", text)
-        self.assertIn("permisos=", text)
-        self.assertIn("sha256=", text)
+        self.assertIn("Archivo · 15 B", text)
+        self.assertIn("Permisos: 664", text)
+        self.assertRegex(text, r"SHA-256:\s*[0-9a-f]{64}")
+        self.assertIn("No existe", text)
         self.assertEqual(self.window.selection_ctrl.keys, {("principal", "copy-target.txt")})
         self.assertEqual(self.window.ops_cache, ["prepared"])
         self.assertIs(panel.list.currentItem(), item)
@@ -110,26 +119,37 @@ class HomeInteractionsTests(unittest.TestCase):
         item = self._item_for("dirB/shared.txt")
         panel.list.setCurrentItem(item)
         dev_root = self.window.profile.work_dir
-        self.assertIn(os.path.join(dev_root, "dirB/shared.txt"), panel.file_info.text())
+        text = _plain_text(panel.file_info.text())
+        self.assertIn(os.path.join(dev_root, "dirB/shared.txt"), text)
+        self.assertIn(
+            os.path.join(self.window.meta["principal"], "dirB/shared.txt"),
+            text,
+        )
         self.assertNotIn(
             os.path.join(self.window.meta["principal"], "dirA/shared.txt"),
-            panel.file_info.text(),
+            text,
         )
-        self.assertIn("Existencia física — Dev: sí  |  Repositorio: no", panel.file_info.text())
+        self.assertIn("No existe", text)
 
     def test_context_menu_selection_and_explorer_action(self):
         selector = self.window.inicio_panel.repository_selector
         selector.setCurrentIndex(selector.findData("addons"))
         item = self._item_for("addon/orphan.py", "addons")
         menu = self.window.inicio_panel.context_menu_for(item)
-        self.assertEqual(
-            [action.text() for action in menu.actions()],
-            ["Seleccionar", "Abrir en explorador", "Excluir"],
+        texts = [action.text() for action in menu.actions()]
+        assert texts[0].startswith("Copiar a ")
+        select_action = next(
+            action for action in menu.actions()
+            if action.text() == "Seleccionar"
         )
-        menu.actions()[0].trigger()
+        open_action = next(
+            action for action in menu.actions()
+            if action.text() == "Abrir en explorador"
+        )
+        select_action.trigger()
         self.assertIs(self.window.inicio_panel.list.currentItem(), item)
         with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=True) as open_url:
-            menu.actions()[1].trigger()
+            open_action.trigger()
         target_url = open_url.call_args.args[0]
         self.assertEqual(
             target_url.toLocalFile(),
@@ -175,7 +195,11 @@ class HomeInteractionsTests(unittest.TestCase):
         self.window.ops_cache = ["prepared"]
         with patch("gipler.profile.add_exclusion", return_value=self.window.profile) as add:
             menu = self.window.inicio_panel.context_menu_for(item)
-            menu.actions()[2].trigger()
+            exclude = next(
+                action for action in menu.actions()
+                if action.text() == "Excluir"
+            )
+            exclude.trigger()
             app.processEvents()
         self.assertTrue(add.called)
         self.assertEqual(
@@ -211,9 +235,18 @@ class HomeInteractionsTests(unittest.TestCase):
             ".gitignore",
             "translations/messages.mo",
             "default/config.xml",
+            "ignored/with_issue.xml",
             "images/img.11.png",
             "ambiguous.xml",
         })
+        panel.view_selector.setCurrentIndex(
+            panel.view_selector.findData("faltantes_maestro")
+        )
+        missing_master = {
+            panel.list.item(index).data(Qt.UserRole).path
+            for index in range(panel.list.count())
+        }
+        self.assertEqual(missing_master, {"default/config.xml"})
 
     def test_main_navigation_uses_editorial_nav_buttons(self):
         from gipler.gui.navbutton import EditorialNavButton
@@ -228,17 +261,11 @@ class HomeInteractionsTests(unittest.TestCase):
         self.assertTrue(
             all(
                 isinstance(button, EditorialNavButton)
-                for button in window.repo_buttons.values()
+                for button in window.admin_buttons.values()
             )
         )
-        if hasattr(window, "admin_buttons"):
-            self.assertTrue(
-                all(
-                    isinstance(button, EditorialNavButton)
-                    for button in window.admin_buttons.values()
-                )
-            )
-        self.assertEqual(window.nav_toolbar.objectName(), "navigationToolbar")
+        self.assertFalse(hasattr(window, "repo_buttons"))
+        self.assertFalse(hasattr(window, "nav_toolbar"))
 
     def test_repository_selector_scopes_items(self):
         selector = self.window.inicio_panel.repository_selector
@@ -247,13 +274,17 @@ class HomeInteractionsTests(unittest.TestCase):
             ["principal", "addons"],
         )
         self.assertEqual(self._visible_paths(), {
-            "dirA/shared.txt", "dirB/shared.txt", "only-dev.txt", "only-repo.txt",
+            "dirA/shared.txt", "dirB/shared.txt", "only-dev.txt",
+            "only-repo.txt",
         })
 
         selector.setCurrentIndex(selector.findData("addons"))
-        self.assertEqual(self._visible_paths(), {"addon/plugin.py", "addon/orphan.py"})
         self.assertEqual(
-            self.window.inicio_panel.counters["nuevos"][1].text(), "Nuevos en Dev: 0"
+            self._visible_paths(), {"addon/plugin.py", "addon/orphan.py"}
+        )
+        self.assertEqual(
+            self.window.inicio_panel.counters["ambito"][1].text(),
+            "Archivos en ámbito: 2",
         )
 
     def test_four_view_modes_combine_with_both_repository_destinations(self):
@@ -271,20 +302,43 @@ class HomeInteractionsTests(unittest.TestCase):
             _row("addon-incident.txt", "identical", "tracked_clean", destination="addons", incidences=("shared_file",)),
             _row("addon-clean.txt", "identical", "tracked_clean", destination="addons"),
         ]
-        panel = self.window.inicio_panel
+        panel = SummaryPanel()
+        self.addCleanup(panel.deleteLater)
+        panel.set_destinations(
+            [("principal", "Principal"), ("addons", "Addons")], "principal"
+        )
         panel.update_from(rows)
         expected = {
             "principal": {
-                "relevantes": {"shared/name.txt", "changed.txt", "missing.txt", "incident.txt"},
+                "relevantes": {
+                    "shared/name.txt", "changed.txt", "missing.txt",
+                    "warning.txt", "incident.txt", "ignored.txt",
+                },
+                "faltantes_maestro": {"missing.txt"},
+                "faltantes_referencia": {"shared/name.txt", "ignored.txt"},
+                "excluidos": {"excluded.txt"},
                 "advertencias": {"warning.txt"},
                 "incidencias": {"incident.txt"},
-                "todo": {"shared/name.txt", "changed.txt", "missing.txt", "warning.txt", "incident.txt", "clean.txt"},
+                "todo": {
+                    "shared/name.txt", "changed.txt", "missing.txt",
+                    "warning.txt", "incident.txt", "clean.txt",
+                    "ignored.txt", "excluded.txt",
+                },
             },
             "addons": {
-                "relevantes": {"shared/name.txt", "addon-incident.txt"},
+                "relevantes": {
+                    "shared/name.txt", "addon-warning.txt",
+                    "addon-incident.txt",
+                },
+                "faltantes_maestro": set(),
+                "faltantes_referencia": set(),
+                "excluidos": set(),
                 "advertencias": {"addon-warning.txt"},
                 "incidencias": {"addon-incident.txt"},
-                "todo": {"shared/name.txt", "addon-warning.txt", "addon-incident.txt", "addon-clean.txt"},
+                "todo": {
+                    "shared/name.txt", "addon-warning.txt",
+                    "addon-incident.txt", "addon-clean.txt",
+                },
             },
         }
         for destination, views in expected.items():
@@ -293,8 +347,12 @@ class HomeInteractionsTests(unittest.TestCase):
             )
             for view, expected_paths in views.items():
                 panel.view_selector.setCurrentIndex(panel.view_selector.findData(view))
+                visible = {
+                    panel.list.item(index).text()
+                    for index in range(panel.list.count())
+                }
                 self.assertEqual(
-                    self._visible_paths(),
+                    visible,
                     expected_paths,
                     f"{destination}/{view}",
                 )
@@ -306,9 +364,22 @@ class HomeInteractionsTests(unittest.TestCase):
         panel = self.window.inicio_panel
         self.assertEqual(
             [panel.view_selector.itemData(index) for index in range(panel.view_selector.count())],
-            ["relevantes", "advertencias", "incidencias", "todo"],
+            [
+                "relevantes",
+                "faltantes_maestro",
+                "faltantes_referencia",
+                "excluidos",
+                "indeterminados",
+                "advertencias",
+                "incidencias",
+                "bloqueos_copia",
+                "todo",
+            ],
         )
-        self.assertEqual(panel.repository_selector.accessibleName(), "Repositorio de Inicio")
+        self.assertEqual(
+            panel.repository_selector.accessibleName(),
+            "Directorio de referencia de Inicio",
+        )
         self.assertEqual(panel.view_selector.accessibleName(), "Tipo de vista de Inicio")
 
     def test_interactions_remain_available_in_each_view(self):
@@ -337,14 +408,21 @@ class HomeInteractionsTests(unittest.TestCase):
             panel.list.setCurrentItem(item)
             self.assertIn(path, panel.file_info.text())
             menu = panel.context_menu_for(item)
-            self.assertEqual(
-                [action.text() for action in menu.actions()],
-                ["Seleccionar", "Abrir en explorador", "Excluir"],
-            )
+            texts = [action.text() for action in menu.actions()]
+            assert texts[0].startswith("Copiar a ")
+            assert "Seleccionar" in texts
+            assert "Abrir en explorador" in texts
+            assert "Excluir" in texts
             opened = QSignalSpy(panel.open_requested)
             panel.list.itemDoubleClicked.emit(item)
             self.assertEqual(opened.count(), 1)
 
+        from gipler.gui.comparison_window import ComparisonWindow
+
+        for opened_window in self.window.findChildren(ComparisonWindow):
+            opened_window.close()
+            opened_window.deleteLater()
+        app.processEvents()
         self.assertEqual(self.window.selection_ctrl.keys, selection)
         self.assertEqual(self.window.ops_cache, ["prepared"])
 
@@ -363,14 +441,17 @@ class HomeInteractionsTests(unittest.TestCase):
         ]
         self.window.inicio_panel.update_from(rows)
 
-        self.assertEqual(self._visible_paths(), {"parent/child.txt", "keep.txt"})
         self.assertEqual(
-            self.window.inicio_panel.counters["advertencias"][1].text(),
-            "Con advertencias/incidencias: 0",
+            self._visible_paths(),
+            {"ignored/issue.txt", "parent/child.txt", "keep.txt"},
         )
         self.assertEqual(
-            self.window.inicio_panel.counters["nuevos"][1].text(),
-            "Nuevos en Dev: 1",
+            self.window.inicio_panel.counters["advertencias"][1].text(),
+            "Advertencias: 0",
+        )
+        self.assertEqual(
+            self.window.inicio_panel.counters["ambito"][1].text(),
+            "Archivos en ámbito: 3",
         )
 
     def test_excluded_rows_are_not_prepared(self):
@@ -392,7 +473,7 @@ class HomeInteractionsTests(unittest.TestCase):
         )
         captured = {}
 
-        def capture_selection(_rows, selection, *_args):
+        def capture_selection(_rows, selection, *_args, **_kwargs):
             captured["selection"] = set(selection)
             return []
 
@@ -403,7 +484,7 @@ class HomeInteractionsTests(unittest.TestCase):
 
         self.assertEqual(captured["selection"], {("principal", "keep.txt")})
 
-    def test_blocked_prepared_operation_is_relevant(self):
+    def test_blocked_prepared_operation_is_not_user_relevant(self):
         blocked = _row("blocked.txt", "identical", "tracked_clean")
         blocked.selection_key = (blocked.destination, blocked.path)
         operation = SimpleNamespace(
@@ -413,6 +494,10 @@ class HomeInteractionsTests(unittest.TestCase):
         )
         panel = self.window.inicio_panel
         panel.update_from([blocked], [operation])
+        self.assertEqual(panel.list.count(), 0)
+        panel.view_selector.setCurrentIndex(
+            panel.view_selector.findData("bloqueos_copia")
+        )
         self.assertEqual(panel.list.count(), 1)
         self.assertIs(panel.list.item(0).data(Qt.UserRole), blocked)
 

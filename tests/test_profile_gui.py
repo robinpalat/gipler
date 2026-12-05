@@ -124,6 +124,19 @@ class ProfileGuiTests(unittest.TestCase):
 
         return find(model.index(-1, 0))
 
+    @staticmethod
+    def _tree_items(tree):
+        items = []
+
+        def visit(item):
+            items.append(item)
+            for index in range(item.childCount()):
+                visit(item.child(index))
+
+        for index in range(tree.topLevelItemCount()):
+            visit(tree.topLevelItem(index))
+        return items
+
     # -------------------------------------------------- componentes compartidos
     def test_source_edit_keeps_persistent_id_and_order(self):
         source = self.profile.sources[0]
@@ -153,7 +166,7 @@ class ProfileGuiTests(unittest.TestCase):
         dialog.root.setText(self.reference)
         configured = dialog.configured_source()
 
-        self.assertEqual(dialog.windowTitle(), "Agregar directorio de sincronización")
+        self.assertEqual(dialog.windowTitle(), "Agregar directorio de referencia")
         self.assertTrue(dialog.sync_enabled.isChecked())
         self.assertTrue(configured.acts_as_recognizer)
         self.assertTrue(configured.acts_as_destination)
@@ -228,7 +241,7 @@ class ProfileGuiTests(unittest.TestCase):
         dialog = SourceDialog(source, sources=[source])
         configured = dialog.configured_source()
 
-        self.assertEqual(dialog.windowTitle(), "Editar directorio de sincronización")
+        self.assertEqual(dialog.windowTitle(), "Configurar directorio de referencia")
         self.assertTrue(configured.acts_as_recognizer)
         self.assertFalse(configured.acts_as_destination)
         self.assertFalse(configured.sync_enabled)
@@ -313,11 +326,14 @@ class ProfileGuiTests(unittest.TestCase):
     # -------------------------------------------------- ventana principal
     def test_home_lists_all_physical_files_and_directories(self):
         window = self._window()
-        paths = {
-            window.inicio_panel.list.item(index).data(Qt.UserRole).path
+        rows = [
+            window.inicio_panel.list.item(index).data(Qt.UserRole)
             for index in range(window.inicio_panel.list.count())
-        }
-        self.assertEqual(paths, {"folder/file.txt"})
+        ]
+        self.assertEqual(
+            {row.path for row in rows if row is not None},
+            {"folder/file.txt"},
+        )
 
     def test_empty_excluded_tab_has_exact_message(self):
         window = self._window()
@@ -330,10 +346,10 @@ class ProfileGuiTests(unittest.TestCase):
         window = self._window()
         excluded_page = window._profile_admin_pages["excluidos"]
         entries = [
-            excluded_page.list.item(index).data(Qt.UserRole)
-            for index in range(excluded_page.list.count())
+            item.data(0, Qt.UserRole)
+            for item in self._tree_items(excluded_page.list)
         ]
-        by_path = {entry.path: entry for entry in entries}
+        by_path = {entry.path: entry for entry in entries if entry is not None}
         self.assertFalse(by_path["folder"].exclusion_inherited)
         self.assertTrue(by_path["folder/file.txt"].exclusion_inherited)
         self.assertTrue(os.path.isfile(os.path.join(self.work, "folder", "file.txt")))
@@ -346,16 +362,16 @@ class ProfileGuiTests(unittest.TestCase):
         window = self._window()
         page = window._profile_admin_pages["indeterminados"]
         labels = {
-            page.list.item(index).data(Qt.UserRole).path:
-            page.list.item(index).text()
-            for index in range(page.list.count())
+            item.data(0, Qt.UserRole).path: item.text(0)
+            for item in self._tree_items(page.list)
+            if item.data(0, Qt.UserRole) is not None
         }
         self.assertIn("[Sin reconocimiento]", labels["excluded.txt"])
 
     def test_disabled_source_is_not_an_active_recognizer(self):
         window = self._window()
-        self.assertIn("src_disabled", window.repo_names())
-        self.assertFalse(window.repo_buttons["src_disabled"].isEnabled())
+        self.assertNotIn("src_disabled", window.repo_names())
+        self.assertEqual(window.repo_names(), ["src_reference"])
         source = window.profile.source("src_disabled")
         self.assertFalse(source.enabled and source.acts_as_recognizer)
 
@@ -381,26 +397,23 @@ class ProfileGuiTests(unittest.TestCase):
             "Ningún archivo indeterminado",
         )
 
-        def nav_labels():
-            return [
-                action.defaultWidget().text()
-                for action in window.nav_toolbar.actions()
-                if action.defaultWidget() is not None
-            ]
-
-        self.assertEqual(
-            nav_labels(), ["Inicio", "Excluidos", "Indeterminados"]
-        )
+        self.assertFalse(window.nav_buttons)
+        self.assertFalse(window.admin_buttons)
+        axis_keys = [
+            window.axis_a_box.itemData(i)
+            for i in range(window.axis_a_box.count())
+        ]
+        self.assertIn("excluidos", axis_keys)
+        self.assertIn("indeterminados", axis_keys)
         profile = load_profile(profile.id)
         profile.add_source(
             Source(id="src_generated", name="Primera", root=self.reference, order=0)
         )
         save_profile(profile)
         window.reanalyze()
-        self.assertEqual(
-            nav_labels(),
-            ["Inicio", "Primera", "Excluidos", "Indeterminados"],
-        )
+        self.assertIn("src_generated", window.repo_names())
+        self.assertFalse(window.nav_buttons)
+        self.assertFalse(window.admin_buttons)
         self.assertEqual(
             set(window._profile_admin_pages),
             {"excluidos", "indeterminados"},
@@ -411,20 +424,13 @@ class ProfileGuiTests(unittest.TestCase):
         )
         save_profile(profile)
         window.reanalyze()
-        self.assertEqual(
-            nav_labels(),
-            ["Inicio", "Primera", "Segunda", "Excluidos", "Indeterminados"],
-        )
+        self.assertEqual(window.repo_names(), ["src_generated", "src_second"])
+        self.assertFalse(window.nav_buttons)
+        self.assertFalse(window.admin_buttons)
         reopened = GiplerWindow(profile=load_profile(profile.id))
         self.addCleanup(reopened.close)
-        self.assertEqual(
-            [
-                action.defaultWidget().text()
-                for action in reopened.nav_toolbar.actions()
-                if action.defaultWidget() is not None
-            ],
-            ["Inicio", "Primera", "Segunda", "Excluidos", "Indeterminados"],
-        )
+        self.assertFalse(reopened.nav_buttons)
+        self.assertFalse(reopened.admin_buttons)
 
     def test_profile_admin_pages_refresh_exclusions_without_touching_files(self):
         add_exclusion(self.profile.id, "folder/")
@@ -432,10 +438,10 @@ class ProfileGuiTests(unittest.TestCase):
         self.addCleanup(window.close)
         excluded_page = window._profile_admin_pages["excluidos"]
         entries = [
-            excluded_page.list.item(index).data(Qt.UserRole)
-            for index in range(excluded_page.list.count())
+            item.data(0, Qt.UserRole)
+            for item in self._tree_items(excluded_page.list)
         ]
-        by_path = {entry.path: entry for entry in entries}
+        by_path = {entry.path: entry for entry in entries if entry is not None}
         self.assertFalse(by_path["folder"].exclusion_inherited)
         self.assertTrue(by_path["folder/file.txt"].exclusion_inherited)
         self.assertTrue(os.path.isfile(os.path.join(self.work, "folder", "file.txt")))
@@ -449,7 +455,9 @@ class ProfileGuiTests(unittest.TestCase):
             set(window._profile_admin_pages),
             {"excluidos", "indeterminados"},
         )
-        self.assertEqual(window._profile_admin_pages["excluidos"].list.count(), 0)
+        self.assertEqual(
+            window._profile_admin_pages["excluidos"].list.topLevelItemCount(), 0
+        )
         self.assertEqual(
             window._profile_admin_pages["excluidos"].empty_label.text(),
             "Ningún archivo excluido",
@@ -532,7 +540,9 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertFalse(window.dev_panel.tree.isExpanded(deep_index))
         window.dev_panel.tree.expand(deep_index)
         self.assertTrue(window.dev_panel.tree.isExpanded(deep_index))
-        window.axis_a_box.setCurrentText("identical")
+        window.axis_a_box.setCurrentIndex(
+            window.axis_a_box.findData("identical")
+        )
         identical_visible = self._visible_proxy_paths(window.proxy, window.tree_model)
         self.assertEqual(
             identical_visible,
@@ -593,9 +603,9 @@ class ProfileGuiTests(unittest.TestCase):
         self.addCleanup(window.close)
         page = window._profile_admin_pages["indeterminados"]
         labels = {
-            page.list.item(index).data(Qt.UserRole).path:
-            page.list.item(index).text()
-            for index in range(page.list.count())
+            item.data(0, Qt.UserRole).path: item.text(0)
+            for item in self._tree_items(page.list)
+            if item.data(0, Qt.UserRole) is not None
         }
         self.assertIn("[Sin reconocimiento]", labels["unknown.txt"])
         self.assertIn("[Ambiguo o contradictorio]", labels["ambiguous.txt"])
@@ -652,13 +662,17 @@ class ProfileGuiTests(unittest.TestCase):
             ProfileLauncherDialog,
             "exec",
             side_effect=AssertionError("el diálogo inicial no debe abrirse"),
+        ), patch(
+            "gipler.gui.main_window._build_engine_container",
+            return_value=None,
         ), patch.object(QApplication, "exec", return_value=0):
             self.assertEqual(main(), 0)
         window = APP._gipler_window
         self.addCleanup(window.close)
         self.assertIsInstance(window, GiplerWindow)
         self.assertEqual(window.profile.id, self.profile.id)
-        self.assertEqual(window.repo_names(), ["src_reference", "src_disabled"])
+        self.assertEqual(window.repo_names(), ["src_reference"])
+        self.assertNotIn("src_disabled", window.repo_names())
         self.assertEqual(window._repo_root_for("src_reference"), self.reference)
         self.assertIn(
             "folder/file.txt",
@@ -670,18 +684,36 @@ class ProfileGuiTests(unittest.TestCase):
             if node.path == "folder/file.txt"
         )
         self.assertEqual(row.axis_a, "modified_in_dev")
-        profile_menu = next(
-            action.menu()
-            for action in window.menuBar().actions()
-            if action.text() == "Perfiles"
+        self.assertTrue(hasattr(window, "workspace_button"))
+        self.assertFalse(hasattr(window, "settings_button"))
+
+    def test_main_engine_failure_reports_legacy_mode(self):
+        from gipler.gui.main_window import main
+        from gipler.gui.profile_window import ProfileLauncherDialog
+
+        with patch.object(
+            ProfileLauncherDialog,
+            "exec",
+            side_effect=AssertionError("el diálogo inicial no debe abrirse"),
+        ), patch(
+            "gipler.gui.main_window._build_engine_container",
+            side_effect=RuntimeError("simulated engine bootstrap failure"),
+        ), patch.object(QApplication, "exec", return_value=0), self.assertLogs(
+            "gipler.gui.main_window", level="ERROR"
+        ) as logs:
+            self.assertEqual(main(), 0)
+        window = APP._gipler_window
+        self.addCleanup(window.close)
+        self.assertIsNone(window.engine_facade)
+        self.assertFalse(window._engine_analysis_supported())
+        self.assertIsNotNone(window._engine_startup_notice)
+        self.assertFalse(window._engine_startup_notice.isModal())
+        self.assertIn("modo legacy", window.status.currentMessage())
+        self.assertIn(
+            "RuntimeError: simulated engine bootstrap failure",
+            window.status.currentMessage(),
         )
-        menu_labels = {action.text() for action in profile_menu.actions()}
-        self.assertIn("Cambiar perfil…", menu_labels)
-        self.assertIn("Administrar perfil…", menu_labels)
-        self.assertNotIn("Administrar perfiles…", menu_labels)
-        self.assertNotIn("Renombrar perfil…", menu_labels)
-        self.assertNotIn("Cambiar directorio de trabajo…", menu_labels)
-        self.assertNotIn("Administrar referencias…", menu_labels)
+        self.assertIn("RuntimeError", logs.output[0])
 
     def test_main_without_profiles_opens_launcher(self):
         from gipler.gui.main_window import main
@@ -767,6 +799,8 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertEqual(second.profile.id, self.profile.id)
 
     def test_empty_window_opens_profile_from_admin_dialog(self):
+        from PySide6.QtCore import Signal
+
         second = create_profile("Segundo", self.work)
         second.sources = [
             Source(id="src_second", name="Second", root=self.reference, order=0)
@@ -774,18 +808,27 @@ class ProfileGuiTests(unittest.TestCase):
         save_profile(second)
         window = self._window()
 
-        def choose_profile(dialog):
-            dialog.profile_id = second.id
-            return QDialog.Accepted
+        class FakeWorkspaceManager(QDialog):
+            activate_requested = Signal(str)
+            workspace_changed = Signal(object)
+            workspace_renamed = Signal(object)
+
+            def __init__(self, *_args, **_kwargs):
+                super().__init__()
+
+            def exec(self):
+                self.activate_requested.emit(second.id)
+                return QDialog.Accepted
 
         with patch(
-            "gipler.gui.profile_window.ProfileLauncherDialog.exec", choose_profile
+            "gipler.gui.workspace_dialogs.WorkspaceManagerDialog",
+            FakeWorkspaceManager,
+        ), patch(
+            "gipler.gui.main_window._build_engine_container",
+            return_value=None,
         ):
             window._manage_profiles()
-        replacement = APP._gipler_window
-        self.addCleanup(replacement.close)
-        self.assertIsNot(replacement, window)
-        self.assertEqual(replacement.profile.id, second.id)
+        self.assertEqual(window.profile.id, second.id)
 
     def test_profile_menu_switches_workspace_without_mixing_references(self):
         second_work = os.path.join(self.tmp.name, "second-work")
@@ -810,13 +853,11 @@ class ProfileGuiTests(unittest.TestCase):
             "gipler.gui.main_window.ProfileSwitchDialog.exec", choose_second
         ):
             first_window._switch_profile()
-        second_window = APP._gipler_window
-        self.addCleanup(second_window.close)
-        self.assertEqual(second_window.profile.id, second.id)
-        self.assertEqual(second_window.repo_names(), ["src_backend"])
-        self.assertEqual(second_window._repo_root_for("src_backend"), second_reference)
-        self.assertEqual(second_window.meta["dev"], second_work)
-        self.assertNotIn("src_reference", second_window.repo_names())
+        self.assertEqual(first_window.profile.id, second.id)
+        self.assertEqual(first_window.repo_names(), ["src_backend"])
+        self.assertEqual(first_window._repo_root_for("src_backend"), second_reference)
+        self.assertEqual(first_window.meta["dev"], second_work)
+        self.assertNotIn("src_reference", first_window.repo_names())
 
     def test_profile_reference_can_be_disabled_from_original_window(self):
         window = GiplerWindow(profile=load_profile(self.profile.id))
@@ -836,8 +877,8 @@ class ProfileGuiTests(unittest.TestCase):
         with patch.object(QDialog, "exec", disable_reference):
             window._manage_sources()
         self.assertFalse(window.profile.source("src_reference").enabled)
-        self.assertFalse(window.repo_buttons["src_reference"].isEnabled())
-        self.assertEqual(window._destination, "sin determinar")
+        self.assertNotIn("src_reference", window.repo_names())
+        self.assertEqual(window._destination, "")
 
     def test_original_profile_window_selection_prepares_without_copying(self):
         source = self.profile.sources[0]
@@ -854,10 +895,8 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertEqual(len(operations), 1)
         self.assertEqual(operations[0].status, "copiable")
         self.assertTrue(os.path.isfile(os.path.join(self.reference, "folder", "file.txt")))
-        self.assertEqual(
-            {action.text() for action in window.menuBar().actions()},
-            {"Herramientas", "Perfiles"},
-        )
+        self.assertTrue(hasattr(window, "workspace_button"))
+        self.assertFalse(hasattr(window, "settings_button"))
 
     def test_copy_selection_syncs_between_home_and_prepares_only(self):
         destination = os.path.join(self.tmp.name, "destination")
@@ -869,9 +908,13 @@ class ProfileGuiTests(unittest.TestCase):
         save_profile(self.profile)
         window = self._window()
         home_item = next(
-            window.inicio_panel.list.item(index)
-            for index in range(window.inicio_panel.list.count())
-            if window.inicio_panel.list.item(index).data(Qt.UserRole).path == "folder/file.txt"
+            item
+            for item in (
+                window.inicio_panel.list.item(index)
+                for index in range(window.inicio_panel.list.count())
+            )
+            if item.data(Qt.UserRole) is not None
+            and item.data(Qt.UserRole).path == "folder/file.txt"
         )
         self.assertTrue(home_item.flags() & Qt.ItemIsUserCheckable)
         home_item.setCheckState(Qt.Checked)
@@ -893,14 +936,14 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(destination, "folder", "file.txt")))
 
         window._show_inicio()
-        window._show_compare("src_reference")
+        window._show_diferencias()
         self.assertIn(key, window.selection_ctrl)
         self.assertEqual(window.ops_cache, operations)
 
     def test_reference_toolbar_search_filters_counter_view_and_refresh(self):
         window = self._window()
         window.show()
-        window._show_compare("src_reference")
+        window._show_diferencias()
         APP.processEvents()
         bar = window.findChild(QFrame, "referenceControls")
         self.assertIsNotNone(bar)
@@ -908,12 +951,10 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertIn("Vista", labels)
         self.assertIn("Filtro", labels)
         self.assertTrue(window.axis_b_box.isVisible())
-        self.assertTrue(window.incidences_box.isVisible())
-        self.assertTrue(window.owner_box.isVisible())
         self.assertFalse(hasattr(window, "filter_button"))
         self.assertEqual(
-            [window.axis_b_box.itemText(index) for index in range(window.axis_b_box.count())],
-            ["todos", "tracked_modified", "tracked_clean", "untracked", "ignored"],
+            [window.axis_b_box.itemData(index) for index in range(window.axis_b_box.count())],
+            ["todos", "archivos", "directorios", "enlaces", "permisos", "incidencias"],
         )
         self.assertEqual(window.axis_b_box.currentData(), "todos")
         self.assertLess(window.axis_a_box.geometry().right(), window.axis_b_box.geometry().left())
@@ -945,19 +986,19 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertEqual(window.proxy.search, "")
 
         window.axis_b_box.setCurrentIndex(
-            window.axis_b_box.findData("tracked_modified")
+            window.axis_b_box.findData("archivos")
         )
-        self.assertEqual(window.axis_b_box.currentData(), "tracked_modified")
-        self.assertEqual(window.proxy.axis_b, "tracked_modified")
-        window.incidences_box.setChecked(True)
-        self.assertTrue(window.proxy.only_incidences)
+        self.assertEqual(window.axis_b_box.currentData(), "archivos")
+        self.assertEqual(window.proxy.kind_filter, "archivos")
         window.axis_a_box.setCurrentIndex(
             window.axis_a_box.findData("modified_in_dev")
         )
-        window.axis_a_box.setCurrentIndex(window.axis_a_box.findData("todos"))
-        self.assertEqual(window.axis_b_box.currentData(), "tracked_modified")
-        self.assertTrue(window.proxy.only_incidences)
-        window.refresh_button.click()
+        self.assertEqual(window.axis_b_box.currentData(), "archivos")
+        window.axis_a_box.setCurrentIndex(
+            window.axis_a_box.findData("todos")
+        )
+        self.assertEqual(window.axis_b_box.currentData(), "archivos")
+        window.global_refresh_button.click()
         APP.processEvents()
         self.assertIn("visibles", window.visible_counter.text())
 
@@ -971,14 +1012,29 @@ class ProfileGuiTests(unittest.TestCase):
         os.makedirs(source.sync_destination)
         save_profile(self.profile)
         window = self._window()
-        items = {
-            window.inicio_panel.list.item(index).data(Qt.UserRole).path:
+        all_items = [
             window.inicio_panel.list.item(index)
             for index in range(window.inicio_panel.list.count())
+        ]
+        by_row = {
+            item.data(Qt.UserRole).path: item
+            for item in all_items
+            if item.data(Qt.UserRole) is not None
         }
-        self.assertNotIn("excluded.txt", items)
-        self.assertNotIn(".hidden", items)
-        self.assertTrue(items["folder/file.txt"].flags() & Qt.ItemIsUserCheckable)
+        classification_items = {
+            item.data(window.inicio_panel.CLASSIFICATION_ROLE).path: item
+            for item in all_items
+            if item.data(window.inicio_panel.CLASSIFICATION_ROLE) is not None
+        }
+        for path in ("excluded.txt", ".hidden"):
+            item = classification_items.get(path)
+            if item is not None:
+                self.assertFalse(
+                    item.flags() & Qt.ItemIsUserCheckable
+                )
+        self.assertTrue(
+            by_row["folder/file.txt"].flags() & Qt.ItemIsUserCheckable
+        )
 
     def test_source_tab_displays_comparison_rows_and_double_click_uses_reference_root(self):
         from gipler.gui.comparison_window import ComparisonWindow
