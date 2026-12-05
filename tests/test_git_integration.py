@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .helpers import commit_all, git, make_repo, write
 
@@ -249,6 +249,41 @@ class GitStatusTests(unittest.TestCase):
         self.assertEqual(files["untracked.txt"].statuses, frozenset({"untracked"}))
         self.assertEqual(files["ignored.txt"].statuses, frozenset({"ignored"}))
         self.assertEqual(files["conflict.txt"].statuses, frozenset({"conflicts"}))
+        self.assertEqual(files["clean.txt"].status_label, "Tracked sin cambios")
+        self.assertEqual(
+            files["modified.txt"].status_label, "Modificado sin preparar"
+        )
+        self.assertEqual(files["staged.txt"].status_label, "Preparado")
+        self.assertEqual(
+            files["both.txt"].status_label,
+            "Preparado y modificado sin preparar",
+        )
+        self.assertEqual(files["untracked.txt"].status_label, "Nuevo sin preparar")
+        self.assertEqual(files["ignored.txt"].status_label, "Ignorado")
+        self.assertEqual(files["conflict.txt"].status_label, "Conflicto")
+
+    def test_git_status_files_preserves_non_utf8_and_nul_safe_names(self):
+        repo = make_repo(self.tmp.name, "repo")
+        raw_name = b"line\nbreak-\xff.txt"
+        with open(os.path.join(os.fsencode(repo), raw_name), "wb") as file:
+            file.write(b"data\n")
+        expected = os.fsdecode(raw_name)
+        files = {item.path: item for item in git_status_files(repo)}
+        self.assertIn(expected, files)
+        self.assertTrue(files[expected].untracked)
+
+        bar = GitBar(repo)
+        self.addCleanup(bar.close)
+        bar.show()
+        bar.activate()
+        self.assertTrue(
+            _wait_until(
+                lambda: bar.files is not None
+                and expected in {item.path for item in bar.files}
+            )
+        )
+        self.assertEqual(bar.files_error, "")
+        self.assertTrue(bar.status.untracked)
 
     def test_remote_metadata_distinguishes_https_and_ssh(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -461,7 +496,15 @@ class GitBarTests(unittest.TestCase):
         self.addCleanup(bar.close)
         self.assertEqual(
             [button.toolTip().split(":")[0] for button in bar.action_buttons],
-            ["Fetch", "Pull --ff-only", "Commit", "Push"],
+            [
+                "Fetch",
+                "Pull --ff-only",
+                "Push",
+                "Stage",
+                "Unstage",
+                "Commit",
+                "Refresh",
+            ],
         )
         self.assertTrue(all(not button.icon().isNull() for button in bar.action_buttons))
         self.assertTrue(all(button.iconSize().width() == 18 for button in bar.action_buttons))
@@ -518,7 +561,7 @@ class GitBarTests(unittest.TestCase):
         self.assertEqual(unknown_tracking.state_summary, "limpio")
         self.assertNotIn("al día", unknown_tracking.state_summary)
 
-    def test_commit_inline_validation_and_message_preservation(self):
+    def test_commit_requires_message_and_staged_index(self):
         repo = make_repo(self.tmp.name, "repo")
         write(os.path.join(repo, "file.txt"), "v1\n")
         commit_all(repo)
@@ -529,26 +572,14 @@ class GitBarTests(unittest.TestCase):
         bar.show()
         bar.activate()
         self.assertTrue(_wait_until(lambda: bar.available))
-        bar.begin_commit()
-        self.assertTrue(bar.commit_expanded)
-        bar.commit_edit.setText("   ")
-        bar._confirm_commit()
-        self.assertTrue(bar.commit_expanded)
-        self.assertTrue(bar.commit_error.isVisible())
-        bar.commit_edit.setText("mensaje que debe conservarse")
-        bar._on_operation_finished(
-            GitOperationResult(
-                kind="commit",
-                repository=repo,
-                ok=False,
-                message="Error simulado",
-            )
-        )
-        self.assertTrue(bar.commit_expanded)
-        self.assertEqual(bar.commit_edit.text(), "mensaje que debe conservarse")
-        self.assertIn("Error simulado", bar.commit_error.text())
-        bar.cancel_commit()
-        self.assertFalse(bar.commit_expanded)
+        self.assertTrue(bar.commit_button.isEnabled())
+        results = []
+        bar.controller.operation_finished.connect(results.append)
+        bar.controller.commit("   ")
+        self.assertTrue(_wait_until(lambda: bool(results)))
+        self.assertFalse(results[0].ok)
+        self.assertIn("mensaje", results[0].message.casefold())
+        self.assertTrue(bar.status.staged)
 
     def test_commit_without_staged_files_is_disabled_and_explained(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -562,12 +593,8 @@ class GitBarTests(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: bar.available))
         self.assertFalse(bar.commit_button.isEnabled())
         self.assertIn("No hay archivos preparados", bar.commit_button.toolTip())
-        bar.begin_commit()
-        self.assertFalse(bar.commit_expanded)
-        self.assertTrue(bar.commit_error.isVisible())
-        self.assertIn("No hay archivos preparados", bar.commit_error.text())
 
-    def test_commit_with_staged_file_compacts_after_success(self):
+    def test_commit_with_staged_file_creates_commit(self):
         repo = make_repo(self.tmp.name, "repo")
         write(os.path.join(repo, "file.txt"), "v1\n")
         commit_all(repo)
@@ -578,10 +605,14 @@ class GitBarTests(unittest.TestCase):
         bar.show()
         bar.activate()
         self.assertTrue(_wait_until(lambda: bar.available))
-        bar.begin_commit()
-        bar.commit_edit.setText("cambio preparado")
-        bar._confirm_commit()
-        self.assertTrue(_wait_until(lambda: not bar.commit_expanded))
+        results = []
+        bar.controller.operation_finished.connect(results.append)
+        bar.controller.commit("cambio preparado")
+        self.assertTrue(_wait_until(lambda: bool(results)))
+        self.assertTrue(results[0].ok, results[0].message)
+        self.assertTrue(
+            _wait_until(lambda: bar.status is not None and bar.status.clean)
+        )
         log = subprocess.run(
             ["git", "-C", repo, "log", "-1", "--pretty=%s"],
             check=True,
@@ -589,7 +620,6 @@ class GitBarTests(unittest.TestCase):
             text=True,
         ).stdout.strip()
         self.assertEqual(log, "cambio preparado")
-        self.assertTrue(_wait_until(lambda: bar.status is not None and bar.status.clean))
 
     def test_bar_hides_when_repository_disappears(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -698,9 +728,6 @@ class GitBarTests(unittest.TestCase):
         bar.activate()
         self.assertTrue(_wait_until(lambda: bar.available))
         self.assertTrue(bar.commit_button.isEnabled())
-        bar.begin_commit()
-        self.assertTrue(bar.commit_expanded)
-        bar.cancel_commit()
 
     def test_status_queries_are_serialized(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -737,6 +764,117 @@ class GitBarTests(unittest.TestCase):
         finally:
             os.environ["PATH"] = old_path
             bar.controller.shutdown()
+
+    def test_status_pipeline_reports_only_one_busy_transition(self):
+        repo = make_repo(self.tmp.name, "repo")
+        write(os.path.join(repo, "file.txt"), "changed\n")
+        bar = GitBar(repo)
+        self.addCleanup(bar.close)
+        events: list[bool] = []
+        bar.controller.busy_changed.connect(events.append)
+        bar.refresh_status()
+        self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+        self.assertEqual(events, [True, False])
+
+    def test_status_pipeline_timeout_discards_partial_data(self):
+        repo = make_repo(self.tmp.name, "repo")
+        fake_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(fake_dir, exist_ok=True)
+        fake_git = os.path.join(fake_dir, "git")
+        with open(fake_git, "w", encoding="utf-8") as file:
+            file.write("#!/bin/sh\nsleep 5\nexit 0\n")
+        os.chmod(fake_git, 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = fake_dir + os.pathsep + old_path
+        try:
+            bar = GitBar(repo)
+            self.addCleanup(bar.close)
+            snapshots = []
+            bar.controller.snapshot_ready.connect(
+                lambda status, files, error: snapshots.append(
+                    (status, files, error)
+                )
+            )
+            bar.controller._start(
+                "status",
+                ["status", "--porcelain=v2", "-z"],
+                timeout=1,
+                optional_locks=True,
+            )
+            self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+            self.assertEqual(len(snapshots), 1)
+            status, files, error = snapshots[0]
+            self.assertIsNone(status)
+            self.assertIsNone(files)
+            self.assertIn("no respondió", error)
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_file_list_failure_is_reported_as_one_failed_snapshot(self):
+        repo = make_repo(self.tmp.name, "repo")
+        write(os.path.join(repo, "file.txt"), "changed\n")
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        fake_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(fake_dir, exist_ok=True)
+        fake_git = os.path.join(fake_dir, "git")
+        with open(fake_git, "w", encoding="utf-8") as file:
+            file.write(
+                "#!/bin/sh\n"
+                "case \" $* \" in\n"
+                "  *\" --ignored \"*) echo 'fallo de listado' >&2; exit 1 ;;\n"
+                "esac\n"
+                f"exec '{real_git}' \"$@\"\n"
+            )
+        os.chmod(fake_git, 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = fake_dir + os.pathsep + old_path
+        try:
+            bar = GitBar(repo)
+            self.addCleanup(bar.close)
+            snapshots = []
+            bar.controller.snapshot_ready.connect(
+                lambda status, files, error: snapshots.append(
+                    (status, files, error)
+                )
+            )
+            bar.activate()
+            self.assertTrue(_wait_until(lambda: bool(snapshots)))
+            status, files, error = snapshots[0]
+            self.assertIsNone(status)
+            self.assertIsNone(files)
+            self.assertIn("fallo de listado", error)
+            self.assertIsNone(bar.files)
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_shutdown_cancels_in_flight_snapshot(self):
+        repo = make_repo(self.tmp.name, "repo")
+        fake_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(fake_dir, exist_ok=True)
+        fake_git = os.path.join(fake_dir, "git")
+        with open(fake_git, "w", encoding="utf-8") as file:
+            file.write("#!/bin/sh\nsleep 5\nexit 0\n")
+        os.chmod(fake_git, 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = fake_dir + os.pathsep + old_path
+        try:
+            bar = GitBar(repo)
+            self.addCleanup(bar.close)
+            snapshots = []
+            bar.controller.snapshot_ready.connect(
+                lambda status, files, error: snapshots.append(
+                    (status, files, error)
+                )
+            )
+            bar.activate()
+            self.assertTrue(_wait_until(lambda: bar.controller.busy))
+            bar.controller.shutdown()
+            self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+            APP.processEvents()
+            self.assertEqual(snapshots, [])
+        finally:
+            os.environ["PATH"] = old_path
 
     def test_qprocess_can_receive_gipler_askpass_without_overwriting_user_env(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -793,10 +931,6 @@ class GitBarTests(unittest.TestCase):
             self.assertEqual(env.value("GIT_TERMINAL_PROMPT"), "0")
             self.assertEqual(env.value("LC_ALL"), "C")
             self.assertEqual(env.value("HOME"), os.environ.get("HOME"))
-            self.assertEqual(
-                [line for line in bar.findChildren(QLineEdit)],
-                [bar.commit_edit],
-            )
         finally:
             os.environ["PATH"] = old_path
             if old_sock is None:
@@ -858,9 +992,13 @@ class GitCommitIntegrityTests(unittest.TestCase):
     def _run_selected(self, bar, paths, *, include=False, message="commit"):
         results = []
         bar.controller.operation_finished.connect(results.append)
-        bar.controller.commit_selected(
-            message, list(paths), include_staged_outside=include
-        )
+        bar.controller.stage_paths(list(paths))
+        self.assertTrue(_wait_until(lambda: bool(results)))
+        if not results[0].ok:
+            return results[0]
+        self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+        results.clear()
+        bar.controller.commit(message)
         self.assertTrue(_wait_until(lambda: bool(results)))
         return results[0]
 
@@ -920,8 +1058,7 @@ class GitCommitIntegrityTests(unittest.TestCase):
         )
         self.assertFalse(bar.commit_button.isEnabled())
         self.assertFalse(bar._can_commit())
-        bar.begin_commit()
-        self.assertIn("conflictos", bar.commit_error.text())
+        self.assertIn("conflictos", bar.commit_button.toolTip())
 
     def test_literal_pathspecs_do_not_stage_lookalike_files(self):
         repo = make_repo(self.tmp.name, "repo")
@@ -1028,7 +1165,8 @@ class GitWindowIntegrationTests(unittest.TestCase):
         window.show()
         APP.processEvents()
         self.assertFalse(window.git_bar_stack.isVisible())
-        window._on_repo("src_repo")
+        window._show_diferencias()
+        window.set_destination("src_repo")
         bar = window.git_bars["src_repo"]
         self.assertFalse(window.git_bar_stack.isVisible())
         self.assertFalse(bar.isVisible())
@@ -1053,12 +1191,14 @@ class GitWindowIntegrationTests(unittest.TestCase):
         self.assertFalse(window.git_bar_stack.isVisible())
         self.assertFalse(bar._active)
 
-    def test_commit_expands_in_git_view_without_tree_rebuild(self):
-        write(os.path.join(self.repo, "file.txt"), "unstaged\n")
+    def test_commit_composition_does_not_rebuild_tree(self):
+        write(os.path.join(self.repo, "file.txt"), "staged\n")
+        git(self.repo, "add", "file.txt")
         window = GiplerWindow(profile=load_profile(self.profile.id))
         self.addCleanup(window.close)
         window.show()
-        window._on_repo("src_repo")
+        window._show_diferencias()
+        window.set_destination("src_repo")
         window.axis_a_box.setCurrentIndex(
             window.axis_a_box.findData("git")
         )
@@ -1067,14 +1207,14 @@ class GitWindowIntegrationTests(unittest.TestCase):
         )
         model = window.git_tree_model
         row_count = model.rowCount()
-        window.git_tree_model.add_commit_paths({"file.txt"})
-        window._update_commit_ui()
-        window._on_commit_requested()
-        self.assertTrue(window.dest_panel.commit_message_row.isVisible())
+        bar = window.git_bars["src_repo"]
+        bar._begin_commit()
+        self.assertTrue(bar.commit_compose.isVisible())
+        self.assertTrue(bar.commit_edit.isVisible())
         self.assertIs(window.git_tree_model, model)
         self.assertEqual(window.git_tree_model.rowCount(), row_count)
-        window._on_commit_cancelled()
-        self.assertFalse(window.dest_panel.commit_message_row.isVisible())
+        bar.cancel_commit()
+        self.assertFalse(bar.commit_compose.isVisible())
 
     def test_profile_has_independent_git_bars(self):
         second = make_repo(self.tmp.name, "second")
@@ -1093,12 +1233,15 @@ class GitWindowIntegrationTests(unittest.TestCase):
         first_bar = window.git_bars["src_repo"]
         second_bar = window.git_bars["src_second"]
         self.assertNotEqual(first_bar.repository, second_bar.repository)
-        window._show_compare("src_repo")
-        window.axis_a_box.setCurrentText("Git")
+        window._show_diferencias()
+        window.set_destination("src_repo")
+        window.axis_a_box.setCurrentIndex(
+            window.axis_a_box.findData("git")
+        )
         APP.processEvents()
         self.assertTrue(_wait_until(lambda: first_bar._active))
         self.assertFalse(second_bar._active)
-        window._on_repo(button="src_second")
+        window.set_destination("src_second")
         self.assertTrue(_wait_until(lambda: second_bar._active))
         self.assertFalse(first_bar._active)
         window._show_inicio()
@@ -1111,7 +1254,8 @@ class GitWindowIntegrationTests(unittest.TestCase):
         window = GiplerWindow(profile=load_profile(self.profile.id))
         self.addCleanup(window.close)
         window.show()
-        window._on_repo("src_repo")
+        window._show_diferencias()
+        window.set_destination("src_repo")
         window.axis_a_box.setCurrentIndex(
             window.axis_a_box.findData("git")
         )
@@ -1144,8 +1288,10 @@ class GitWindowIntegrationTests(unittest.TestCase):
         )
         APP.processEvents()
         self.assertNotIn("file.txt", window.git_tree_model.commit_selected)
-        self.assertFalse(window.dest_panel.commit_button.isEnabled())
-        self.assertIn("conflictos", window.dest_panel.commit_warning.text())
+        self.assertFalse(bar.commit_button.isEnabled())
+        self.assertFalse(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
+        self.assertIn("conflictos", bar.commit_button.toolTip())
 
 
 if __name__ == "__main__":

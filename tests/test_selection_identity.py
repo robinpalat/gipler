@@ -15,6 +15,7 @@ from gipler.gui.profile_window import ProfileListPage
 from gipler.profile import (
     Profile,
     Source,
+    capture_source_baseline,
     create_profile,
     load_profile,
     save_profile,
@@ -77,20 +78,22 @@ class SelectionIdentityTests(unittest.TestCase):
                 self._write(root, path, content)
             for path, content in spec.get("dest_files", {}).items():
                 self._write(dest, path, content)
-            profile.sources.append(
-                Source(
-                    id=source_id,
-                    name=spec.get("name", source_id),
-                    root=root,
-                    order=spec.get("order", len(profile.sources)),
-                    acts_as_recognizer=spec.get("recognizer", True),
-                    acts_as_destination=spec.get("destination", False),
-                    sync_enabled=spec.get("sync", True),
-                    sync_destination=dest,
-                    destination_source_id=spec.get("maps_to", ""),
-                )
+            source = Source(
+                id=source_id,
+                name=spec.get("name", source_id),
+                root=root,
+                order=spec.get("order", len(profile.sources)),
+                acts_as_recognizer=spec.get("recognizer", True),
+                acts_as_destination=spec.get("destination", False),
+                sync_enabled=spec.get("sync", True),
+                sync_destination=dest,
+                destination_source_id=spec.get("maps_to", ""),
             )
+            source.baseline = capture_source_baseline(work, root, dest)
+            profile.sources.append(source)
             roots[source_id] = (root, dest)
+            for path in spec.get("assign", ()):
+                profile.assign_path(path, source_id)
         save_profile(profile)
         return load_profile(profile.id), roots
 
@@ -321,8 +324,9 @@ class SelectionIdentityTests(unittest.TestCase):
             [
                 {
                     "id": "src_all",
-                    "files": {"keep.txt": "keep", "drop.txt": "drop"},
+                    "files": {},
                     "destination": True,
+                    "assign": ("keep.txt", "drop.txt"),
                 }
             ],
         )
@@ -351,8 +355,9 @@ class SelectionIdentityTests(unittest.TestCase):
             [
                 {
                     "id": "src_all",
-                    "files": {"file.txt": "same"},
+                    "files": {},
                     "destination": True,
+                    "assign": ("file.txt",),
                 }
             ],
         )
@@ -374,8 +379,9 @@ class SelectionIdentityTests(unittest.TestCase):
             [
                 {
                     "id": "src_all",
-                    "files": {"old.txt": "old"},
+                    "files": {},
                     "destination": True,
+                    "assign": ("old.txt",),
                 }
             ],
         )
@@ -395,8 +401,9 @@ class SelectionIdentityTests(unittest.TestCase):
             [
                 {
                     "id": "src_all",
-                    "files": {"a.txt": "a", "b.txt": "b"},
+                    "files": {},
                     "destination": True,
+                    "assign": ("a.txt", "b.txt"),
                 }
             ],
         )
@@ -453,17 +460,22 @@ class SelectionIdentityTests(unittest.TestCase):
             eligible_keys={key},
         )
         self.addCleanup(page.deleteLater)
-        items = [
-            page.list.item(index)
-            for index in range(page.list.count())
-            if page.list.item(index).data(Qt.UserRole) is not None
-        ]
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+        iterator = QTreeWidgetItemIterator(page.list)
+        items = []
+        while iterator.value() is not None:
+            item = iterator.value()
+            if item.data(0, Qt.UserRole) is not None:
+                items.append(item)
+            iterator += 1
         entry_item = next(
-            item for item in items if item.data(Qt.UserRole).path == "doc.txt"
+            item for item in items
+            if item.data(0, Qt.UserRole).path == "doc.txt"
         )
-        self.assertEqual(entry_item.data(Qt.UserRole + 1), key)
+        self.assertEqual(entry_item.data(0, Qt.UserRole + 1), key)
         page.sync_selection({key})
-        self.assertEqual(entry_item.checkState(), Qt.Checked)
+        self.assertEqual(entry_item.checkState(0), Qt.Checked)
 
         state = ProfileState(profile, analysis)
         state.active_view = "source:src_ref"

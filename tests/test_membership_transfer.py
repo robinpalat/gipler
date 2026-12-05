@@ -136,11 +136,15 @@ class MembershipTransferTests(unittest.TestCase):
 
     @staticmethod
     def _item_for_path(page, path):
-        for index in range(page.list.count()):
-            item = page.list.item(index)
-            entry = item.data(Qt.UserRole)
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+        iterator = QTreeWidgetItemIterator(page.list)
+        while iterator.value() is not None:
+            item = iterator.value()
+            entry = item.data(0, Qt.UserRole)
             if getattr(entry, "path", None) == path:
                 return item
+            iterator += 1
         return None
 
     # 1

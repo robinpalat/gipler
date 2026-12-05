@@ -1,4 +1,5 @@
 """Helpers de test: repos Git temporales, totalmente en tmp."""
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -149,6 +150,31 @@ def make_profile_window(root, rows, sources=None, snapshot=None,
     for row in rows:
         rows_by_source.setdefault(row.destination, []).append(row)
     rows_by_source = {key: tuple(value) for key, value in rows_by_source.items()}
+    if snapshot is None:
+        snapshot = {"dev": {}, "repos": {}}
+        if write_files:
+            for relative, content in (work_files or {}).items():
+                snapshot["dev"][relative] = hashlib.sha256(
+                    content.encode("utf-8")
+                ).hexdigest()
+            for row in rows:
+                meta = getattr(row, "meta_a", None)
+                if (
+                    getattr(meta, "exists", True)
+                    and getattr(row, "axis_a", "") != "missing_in_dev"
+                ):
+                    snapshot["dev"][row.path] = hashlib.sha256(
+                        row.path.encode("utf-8")
+                    ).hexdigest()
+            for source in sources:
+                files = (source_files or {}).get(source["id"], {})
+                if files:
+                    snapshot["repos"][source["id"]] = {
+                        relative: hashlib.sha256(
+                            content.encode("utf-8")
+                        ).hexdigest()
+                        for relative, content in files.items()
+                    }
     analysis = ProfileAnalysis(
         profile_id=profile.id,
         work_dir=profile.work_dir,
@@ -158,7 +184,7 @@ def make_profile_window(root, rows, sources=None, snapshot=None,
         entries=(),
         source_entries={},
         indeterminate=(),
-        snapshot=snapshot or {"dev": {}, "repos": {}},
+        snapshot=snapshot,
         destination_roots=destination_roots
         or {source.id: source.root for source in profile.sources},
         sources=tuple(profile.sources),
@@ -181,7 +207,9 @@ def make_profile_window(root, rows, sources=None, snapshot=None,
     patcher = patch("gipler.profile_analysis.analyze_profile", return_value=analysis)
     patcher.start()
     window = GiplerWindow(profile=profile)
-    window.axis_a_box.setCurrentText("todos")
+    todos_index = window.axis_a_box.findData("todos")
+    if todos_index >= 0:
+        window.axis_a_box.setCurrentIndex(todos_index)
     for proxy in (window.proxy, window.repo_proxy):
         proxy.set_criteria(
             axis_a=None, axis_b=None, incidences=False, search="",

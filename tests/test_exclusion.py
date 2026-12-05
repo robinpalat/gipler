@@ -62,10 +62,9 @@ class ExclusionTests(unittest.TestCase):
 
     def test_startup_inicio_checked(self):
         self.w = GiplerWindow(profile=self.profile)
-        self.assertTrue(self.w.nav_buttons["inicio"].isChecked())
-        for b in self.w.repo_buttons.values():
-            self.assertFalse(b.isChecked())
-        self.assertEqual(self.w.stacked.currentWidget(), self.w.inicio_panel)
+        self.assertEqual(self.w.nav_buttons, {})
+        self.assertEqual(self.w.admin_buttons, {})
+        self.assertIs(self.w.stacked.currentWidget(), self.w.inicio_panel)
 
     def test_reanalyze_updates_inicio(self):
         self.w = GiplerWindow(profile=self.profile)

@@ -5,6 +5,7 @@ import os
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 from gipler import ignore
 from gipler.profile import (
@@ -14,11 +15,13 @@ from gipler.profile import (
     capture_source_baseline,
     create_profile,
     delete_profile,
+    dump_profile,
     last_profile_id,
     list_profiles,
     load_profile,
     make_profile,
     new_source_id,
+    new_unique_source_id,
     profile_path,
     profiles_root,
     remove_exclusion,
@@ -442,6 +445,105 @@ class SourceTests(unittest.TestCase):
             save_profile(p, self.root)
 
 
+class SourceIdIntegrityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "profiles")
+        self.work = os.path.join(self.tmp.name, "work")
+        os.makedirs(self.work)
+        self._seq = 0
+
+    def _profile(self):
+        self._seq += 1
+        return create_profile(f"P{self._seq}", self.work, root=self.root)
+
+    def test_invalid_source_id_and_name_types_raise_profile_error(self):
+        for source_id in (123, None, []):
+            with self.subTest(source_id=source_id):
+                profile = self._profile()
+                with self.assertRaises(ProfileError):
+                    profile.add_source(Source(id=source_id, name="Referencia"))
+        for name in (123, None, []):
+            with self.subTest(name=name):
+                profile = self._profile()
+                with self.assertRaises(ProfileError):
+                    profile.add_source(
+                        Source(id=new_source_id(), name=name)
+                    )
+
+    def test_save_rejects_invalid_source_types_and_preserves_file(self):
+        profile = self._profile()
+        path = profile_path(profile.id, self.root)
+        with open(path, "rb") as file:
+            before = file.read()
+        profile.sources.append(Source(id=123, name="Referencia"))
+        with self.assertRaises(ProfileError):
+            save_profile(profile, self.root)
+        with open(path, "rb") as file:
+            self.assertEqual(file.read(), before)
+
+        profile = self._profile()
+        with open(path, "rb") as file:
+            before = file.read()
+        profile.sources.append(Source(id=new_source_id(), name=123))
+        with self.assertRaises(ProfileError):
+            save_profile(profile, self.root)
+        with open(path, "rb") as file:
+            self.assertEqual(file.read(), before)
+
+    def test_direct_duplicate_save_preserves_file(self):
+        profile = self._profile()
+        path = profile_path(profile.id, self.root)
+        with open(path, "rb") as file:
+            before = file.read()
+        profile.sources.append(Source(id="src_same000", name="Uno"))
+        profile.sources.append(Source(id="src_same000", name="Dos"))
+        with self.assertRaises(ProfileError):
+            save_profile(profile, self.root)
+        with open(path, "rb") as file:
+            self.assertEqual(file.read(), before)
+
+    def test_dump_profile_rejects_duplicate_source_ids(self):
+        profile = self._profile()
+        profile.sources.append(Source(id="src_same000", name="Uno"))
+        profile.sources.append(Source(id="src_same000", name="Dos"))
+        with self.assertRaises(ProfileError):
+            dump_profile(profile)
+
+    def test_unique_source_generation_retries_collision(self):
+        profile = self._profile()
+        profile.add_source(Source(id="src_taken00", name="Ocupada"))
+        with patch(
+            "gipler.profile.new_source_id",
+            side_effect=["src_taken00", "src_free000"],
+        ) as generator:
+            source_id = new_unique_source_id(profile.sources)
+        self.assertEqual(source_id, "src_free000")
+        self.assertEqual(generator.call_count, 2)
+
+    def test_unique_source_generation_reports_exhaustion(self):
+        profile = self._profile()
+        profile.add_source(Source(id="src_taken00", name="Ocupada"))
+        with patch(
+            "gipler.profile.new_source_id",
+            return_value="src_taken00",
+        ):
+            with self.assertRaises(ProfileError):
+                new_unique_source_id(profile.sources, attempts=3)
+
+    def test_valid_ids_with_hyphen_and_underscore_round_trip(self):
+        profile = self._profile()
+        profile.add_source(Source(id="src-a_b00001", name="Guion bajo"))
+        profile.add_source(Source(id="src_a-b00002", name="Guion"))
+        save_profile(profile, self.root)
+        loaded = load_profile(profile.id, self.root)
+        self.assertEqual(
+            [source.id for source in loaded.sources],
+            ["src-a_b00001", "src_a-b00002"],
+        )
+
+
 class ExclusionsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -464,10 +566,16 @@ class ExclusionsTests(unittest.TestCase):
         remove_exclusion(p.id, "a.txt", root=self.root)
         self.assertEqual(load_profile(p.id, self.root).exclusions, ["d/"])
 
-    def test_empty_exclusion_rejected(self):
+    def test_empty_exclusion_rejected_but_whitespace_is_literal(self):
         p = create_profile("P", self.tmp.name, root=self.root)
         with self.assertRaises(ProfileError):
-            add_exclusion(p.id, "   ", root=self.root)
+            add_exclusion(p.id, "", root=self.root)
+        add_exclusion(p.id, "   ", root=self.root)
+        self.assertEqual(load_profile(p.id, self.root).exclusions, ["   "])
+        self.assertEqual(
+            load_profile(p.id, self.root).exclusions,
+            ["   "],
+        )
 
     def test_exclusions_file_uses_legacy_format(self):
         p = create_profile("P", self.tmp.name, root=self.root)
