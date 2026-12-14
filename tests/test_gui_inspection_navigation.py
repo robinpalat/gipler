@@ -273,9 +273,9 @@ def test_toolbars_share_first_control_and_combo_geometry(tmp_path):
         assert home_first == diff_first
         assert home_widths == diff_widths
         assert len(home_widths) == 1
-        assert window.inspection_back_button.text() == ""
+        assert window.inspection_back_button.text() == "Inicio"
         assert window.inspection_back_button.size() == (
-            window.workspace_button.size()
+            window.inicio_panel.btn_inspection.size()
         )
         assert window.inspection_back_button.isEnabled()
     finally:

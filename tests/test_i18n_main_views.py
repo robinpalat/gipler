@@ -156,7 +156,7 @@ class MainViewTests(unittest.TestCase):
         self.assertEqual(
             window.inspection_back_button.toolTip(), "Back to Home"
         )
-        self.assertEqual(window.inspection_back_button.text(), "")
+        self.assertEqual(window.inspection_back_button.text(), "Home")
         self.assertFalse(hasattr(window, "settings_button"))
         settings_action = next(
             action

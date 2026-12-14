@@ -103,6 +103,10 @@ SVG_ICONS: dict[str, str] = {
 <path d="M4 8.5h3l1.5-2h7L17 8.5h3A1.5 1.5 0 0 1 21.5 10v8A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18v-8A1.5 1.5 0 0 1 4 8.5Z"/>
 <circle cx="12" cy="14" r="3.2"/>
 </g></svg>''',
+    "filter": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M4 5h16l-6.2 7.2V19l-3.6-2v-4.8Z"/>
+</g></svg>''',
 }
 
 ICON_NAMES = tuple(SVG_ICONS)

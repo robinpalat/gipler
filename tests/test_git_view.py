@@ -278,7 +278,7 @@ class GitViewTests(unittest.TestCase):
             window.filter_bar.rect().right(),
         )
         self.assertFalse(window.search_button.isVisible())
-        self.assertTrue(window.axis_b_box.isVisible())
+        self.assertTrue(window.filter_button.isVisible())
         toolbar_labels = [
             label.text()
             for label in window.filter_bar.findChildren(QLabel)
@@ -361,10 +361,11 @@ class GitViewTests(unittest.TestCase):
                 "Tracked sin cambios",
             ],
         )
-        self.assertTrue(window.axis_b_box.isVisible())
-        self.assertLess(
-            window.axis_a_box.geometry().right(),
-            window.axis_b_box.geometry().left(),
+        self.assertTrue(window.filter_button.isVisible())
+        self.assertTrue(
+            window.axis_a_box.rect().contains(
+                window.filter_button.geometry()
+            )
         )
 
         expected = {

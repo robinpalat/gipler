@@ -298,8 +298,9 @@ class FormatViewGuiTests(unittest.TestCase):
         self.assertFalse(hasattr(window, "format_panel"))
         self.assertEqual(window.dev_panel.findChildren(QComboBox), [])
         self.assertEqual(window.dest_panel.findChildren(QComboBox), [])
-        self.assertFalse(window.axis_b_box.isHidden())
-        self.assertFalse(window.filter_label.isHidden())
+        self.assertTrue(window.axis_b_box.isHidden())
+        self.assertFalse(window.filter_button.isHidden())
+        self.assertTrue(window.filter_label.isHidden())
         self.assertTrue(window.sync_toolbar_controls.isHidden())
         self.assertEqual(window.axis_b_box.itemText(0), "Todos los formatos")
 
@@ -389,7 +390,8 @@ class FormatViewGuiTests(unittest.TestCase):
         window.search_button.setChecked(True)
         window.search_edit.setText("shared")
         self._select_view(window, "formatos")
-        self.assertFalse(window.axis_b_box.isHidden())
+        self.assertFalse(window.filter_button.isHidden())
+        self.assertTrue(window.axis_b_box.isHidden())
         self._select_view(window, "diferencias")
         self.assertEqual(window._view_mode, "diferencias")
         self.assertIs(window.dev_panel.tree.model(), window.proxy)
@@ -399,7 +401,7 @@ class FormatViewGuiTests(unittest.TestCase):
             window.dev_panel.tree.contextMenuPolicy(),
             Qt.ContextMenuPolicy.CustomContextMenu,
         )
-        self.assertFalse(window.axis_b_box.isHidden())
+        self.assertFalse(window.filter_button.isHidden())
         self.assertFalse(window.search_edit.isHidden())
         self.assertEqual(window.axis_b_box.currentData(), "archivos")
         self.assertEqual(window.search_edit.text(), "shared")

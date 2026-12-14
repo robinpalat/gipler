@@ -43,6 +43,7 @@ from gipler.git_presentation import present_git_error
 from gipler.gui.error_presentation import show_error, show_git_presentation, show_warning
 from gipler.gui.activity import ActivityDots
 from gipler.gui.comparison_view import ComparisonPanel
+from gipler.gui.filter_combo import FilterComboBox
 from gipler.gui.identity import application_icon, apply_window_icon
 from gipler.gui.models.format_model import FormatExtensionModel, split_distribution
 from gipler.selection import (
@@ -825,6 +826,24 @@ class GiplerWindow(QMainWindow):
             self._comparison_axis_b = value
         self.apply_filters()
 
+    def _rebuild_filter_menu(self) -> None:
+        """Mirror the existing axis B options in the icon-only filter menu."""
+        menu = getattr(self, "filter_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        for index in range(self.axis_b_box.count()):
+            action = menu.addAction(self.axis_b_box.itemText(index))
+            action.setCheckable(True)
+            action.setChecked(index == self.axis_b_box.currentIndex())
+            action.triggered.connect(
+                lambda _checked=False, idx=index: self._select_axis_b_index(idx)
+            )
+
+    def _select_axis_b_index(self, index: int) -> None:
+        if 0 <= index < self.axis_b_box.count():
+            self.axis_b_box.setCurrentIndex(index)
+
     def _normal_filter_keys(self, view: str) -> tuple[str, ...]:
         keys = list(AXIS_B)
         if view not in _PERMISSION_FILTER_VIEWS:
@@ -916,8 +935,10 @@ class GiplerWindow(QMainWindow):
         self.dev_panel.set_title(
             "Maestro", tooltip=self.meta.get("dev", "")
         )
-        self.filter_label.setVisible(True)
-        self.axis_b_box.setVisible(True)
+        # El filtro se ofrece como botón iconográfico con menú; el combo
+        # interno permanece oculto como soporte de su lógica.
+        self.filter_label.setVisible(False)
+        self.axis_b_box.setVisible(False)
         self.context_label.setVisible(False)
         self.sync_toolbar_controls.setVisible(False)
         self._deactivate_git_bar()
@@ -929,8 +950,8 @@ class GiplerWindow(QMainWindow):
         self._format_view_state = None
         if state is not None:
             self._restore_comparison_panel_state(state)
-        self.filter_label.setVisible(True)
-        self.axis_b_box.setVisible(True)
+        self.filter_label.setVisible(False)
+        self.axis_b_box.setVisible(False)
         self.context_label.setVisible(True)
         self._refresh_active_git_bar()
 
@@ -1810,7 +1831,7 @@ class GiplerWindow(QMainWindow):
         fr = QHBoxLayout(filter_row)
         fr.setContentsMargins(10, 8, 10, 8)
         fr.setSpacing(12)
-        self.axis_a_box = QComboBox()
+        self.axis_a_box = FilterComboBox()
         for key in AXIS_A:
             self.axis_a_box.addItem(_nav_text(AXIS_A_LABELS.get(key, key)), key)
         if self.profile is not None:
@@ -1825,7 +1846,8 @@ class GiplerWindow(QMainWindow):
         )
         self.axis_a_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.axis_a_box.setFixedWidth(TOOLBAR_COMBO_WIDTH)
-        self.axis_b_box = QComboBox()
+        self.axis_b_box = QComboBox(filter_row)
+        self.axis_b_box.setVisible(False)
         self.axis_b_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.axis_b_box.setFixedWidth(TOOLBAR_COMBO_WIDTH)
         self._populate_axis_b_options()
@@ -1835,13 +1857,17 @@ class GiplerWindow(QMainWindow):
         self.search_edit.setPlaceholderText(_nav_text("Buscar por nombre o ruta…"))
         self.search_edit.setFixedWidth(180)
         self.search_edit.setVisible(False)
-        self.inspection_back_button = make_context_icon_button(
-            "house",
-            _nav_text("Volver a Inicio"),
-            filter_row,
-            icon_palette_key="texto2",
+        self.inspection_back_button = QPushButton(
+            _nav_text("Inicio"), filter_row
         )
-        self.inspection_back_button.setObjectName("globalIconButton")
+        self.inspection_back_button.setObjectName("inspectionAccessButton")
+        self.inspection_back_button.setToolTip(_nav_text("Volver a Inicio"))
+        self.inspection_back_button.setAccessibleName(_nav_text("Volver a Inicio"))
+        self.inspection_back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inspection_back_button.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Fixed
+        )
+        self.inspection_back_button.setFixedWidth(96)
         self.inspection_back_button.clicked.connect(self._show_inicio)
         self.reference_selector = QComboBox()
         self.reference_selector.setAccessibleName(
@@ -1962,11 +1988,28 @@ class GiplerWindow(QMainWindow):
         view_label.setAccessibleName(_nav_text("Etiqueta de tipo de vista"))
         view_label.setObjectName("contextLabel")
         self.view_label = view_label
-        filter_label = QLabel(_nav_text("Filtro"))
+        filter_label = QLabel(_nav_text("Filtro"), filter_row)
         filter_label.setBuddy(self.axis_b_box)
         filter_label.setAccessibleName(_nav_text("Etiqueta de filtro de archivos"))
         filter_label.setObjectName("contextLabel")
+        filter_label.setVisible(False)
         self.filter_label = filter_label
+        self.filter_menu = QMenu(self)
+        self.filter_menu.aboutToShow.connect(self._rebuild_filter_menu)
+        self.axis_a_box.filter_button.setMenu(self.filter_menu)
+        self.filter_button = self.axis_a_box.filter_button
+        self.inspection_workspace_button = make_context_icon_button(
+            "workspace",
+            _nav_text("Espacio de trabajo: %1").replace(
+                "%1", self.profile.name if self.profile is not None else ""
+            ),
+            filter_row,
+            icon_palette_key="texto2",
+        )
+        self.inspection_workspace_button.setObjectName("globalIconButton")
+        self.inspection_workspace_button.clicked.connect(
+            self._show_workspace_menu
+        )
         self.visible_counter = make_context_label(_nav_text("%1 visibles · %2 seleccionados").replace("%1", "0").replace("%2", "0"))
         self.context_label = self.visible_counter
         self._sync_context_text = self.visible_counter.text()
@@ -1979,13 +2022,12 @@ class GiplerWindow(QMainWindow):
         self.search_button.setCheckable(True)
         self.search_button.setAccessibleName(_nav_text("Mostrar u ocultar búsqueda"))
         self.search_button.toggled.connect(self._toggle_search)
-        fr.addWidget(self.inspection_back_button)
+        fr.addWidget(self.inspection_workspace_button)
         fr.addWidget(reference_label)
         fr.addWidget(self.reference_selector)
         fr.addWidget(view_label)
         fr.addWidget(self.axis_a_box)
-        fr.addWidget(filter_label)
-        fr.addWidget(self.axis_b_box)
+        fr.addWidget(self.inspection_back_button)
         self.filter_bar = filter_row
         self.sync_toolbar_controls = QWidget(filter_row)
         sync_controls_layout = QHBoxLayout(self.sync_toolbar_controls)
@@ -2013,6 +2055,8 @@ class GiplerWindow(QMainWindow):
         self.inicio_panel.set_workspace_identity_action(
             self.global_refresh_button
         )
+        self.home_filter_button = self.inicio_panel.view_selector.filter_button
+        self.home_filter_button.setMenu(self.filter_menu)
         self.comparison_context_label = self.inicio_panel.workspace_identity_label
         self.inicio_panel.open_requested.connect(self.open_comparison)
         self.inicio_panel.exclude_requested.connect(

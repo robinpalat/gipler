@@ -950,14 +950,14 @@ class ProfileGuiTests(unittest.TestCase):
         labels = [label.text() for label in bar.findChildren(QLabel)]
         self.assertIn("Vista", labels)
         self.assertIn("Filtro", labels)
-        self.assertTrue(window.axis_b_box.isVisible())
-        self.assertFalse(hasattr(window, "filter_button"))
+        self.assertTrue(window.filter_button.isVisible())
+        self.assertTrue(hasattr(window, "filter_button"))
         self.assertEqual(
             [window.axis_b_box.itemData(index) for index in range(window.axis_b_box.count())],
             ["todos", "archivos", "directorios", "enlaces", "permisos", "incidencias"],
         )
         self.assertEqual(window.axis_b_box.currentData(), "todos")
-        self.assertLess(window.axis_a_box.geometry().right(), window.axis_b_box.geometry().left())
+        self.assertTrue(window.axis_a_box.rect().contains(window.filter_button.geometry()))
         self.assertFalse(window.search_edit.isVisible())
         self.assertTrue(window.visible_counter.isVisible())
         self.assertIn("visibles", window.visible_counter.text())

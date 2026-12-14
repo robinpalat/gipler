@@ -107,7 +107,7 @@ class Phase2ModelTests(unittest.TestCase):
         w.show()
         w._show_diferencias()
         app.processEvents()
-        self.assertTrue(w.axis_b_box.isVisible())
+        self.assertTrue(w.filter_button.isVisible())
         self.assertEqual(w.axis_b_box.currentData(), "todos")
         expected = {
             "todos": 3,

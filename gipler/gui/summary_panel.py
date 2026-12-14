@@ -39,6 +39,7 @@ from gipler.classification import (
 from gipler.gui import icons
 from gipler.gui.activity import AnalysisBusyWidget
 from gipler.gui.styles import TOOLBAR_COMBO_WIDTH
+from gipler.gui.filter_combo import FilterComboBox
 from gipler.gui.git_bar import ElidedLabel
 from gipler.gui.navbutton import ComparisonContextLabel
 from gipler.gui.selected_file_presentation import render_selected_file
@@ -258,7 +259,7 @@ class SummaryPanel(QFrame):
         self.repository_selector = QComboBox()
         self.repository_selector.currentIndexChanged.connect(self._on_repository_changed)
 
-        self.view_selector = QComboBox()
+        self.view_selector = FilterComboBox()
         for label, key in (
             ("Archivos relevantes", HomeView.RELEVANT),
             ("Faltantes en maestro", HomeView.MISSING_IN_MASTER),
@@ -310,6 +311,7 @@ class SummaryPanel(QFrame):
         )
         self.btn_inspection.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_inspection.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.btn_inspection.setFixedWidth(96)
         self.btn_inspection.clicked.connect(
             lambda _checked=False: self.inspection_requested.emit()
         )
@@ -835,7 +837,9 @@ QComboBox:hover {{ border-color: {palette['acento']}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 """
         self.repository_selector.setStyleSheet(combo_style)
-        self.view_selector.setStyleSheet(combo_style)
+        self.view_selector.setStyleSheet(
+            combo_style + FilterComboBox.DOWN_ARROW_HIDDEN
+        )
         secondary = self._secondary_text_color().name()
         self.file_info.setStyleSheet(
             f"QLabel {{ background: transparent; color: {secondary}; }}"
