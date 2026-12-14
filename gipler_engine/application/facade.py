@@ -2020,6 +2020,17 @@ class EngineFacadeService:
             raise
         return OperationHandle(operation_id=execution_id, plan_id=plan.plan_id)
 
+    def list_unresolved_executions(self) -> tuple[FileExecutionRecordDTO, ...]:
+        """Read-only view of file executions that still require reconciliation.
+
+        Mirrors the guard used before starting a new operation: the journal is
+        the authority and no state is changed here.
+        """
+        journal = self._execution_journal()
+        if journal is None:
+            return ()
+        return journal.list_unresolved_file_executions()
+
     def get_operation_status(self, operation_id: str) -> OperationStatusView:
         with self._operation_lock:
             run = self._operation_runs.get(operation_id)
@@ -2419,11 +2430,14 @@ class EngineFacadeService:
     def finalize_shutdown_file_executions(
         self, reason: str = "engine shutdown"
     ) -> tuple[FileExecutionRecordDTO, ...]:
-        """Mark unresolved executions owned by this facade as interrupted.
+        """Record unresolved executions owned by this facade for reconciliation.
 
         This is a bounded shutdown reconciliation, not takeover or recovery of
         another process. Only records owned by this facade and not terminal are
-        marked; a live foreign owner remains untouched.
+        marked; a live foreign owner remains untouched. The record is left in
+        ``RECONCILIATION_REQUIRED`` (terminal, non-blocking) so the incident is
+        reviewed through the recovery flow instead of blocking every later
+        operation on the reference forever.
         """
         journal = self._execution_journal()
         owner = self._execution_owner_id or ""
@@ -2441,8 +2455,8 @@ class EngineFacadeService:
                 changed.append(journal.update_file_execution(
                     record.execution_id,
                     owner,
-                    "INTERRUPTED",
-                    message=reason,
+                    "RECONCILIATION_REQUIRED",
+                    message=f"{reason} (interrupted; reconcile artifacts)",
                 ))
             except Exception:
                 continue

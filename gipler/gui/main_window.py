@@ -2434,6 +2434,9 @@ class GiplerWindow(QMainWindow):
                 status, source
             )
         )
+        operations.reconciliation_required.connect(
+            self._on_reconciliation_required
+        )
         operations.execution_cancelled.connect(
             lambda status, source=operations: self._on_engine_execution_cancelled(
                 status, source
@@ -4932,7 +4935,36 @@ class GiplerWindow(QMainWindow):
             self.global_refresh_button.setEnabled(True)
         self.status.showMessage(message)
 
+    def _open_reconciliation_dialog(self) -> None:
+        from gipler.gui.reconciliation_dialog import (
+            ReconciliationDialog,
+            recon_text,
+        )
+
+        facade = getattr(self, "engine_facade", None)
+        if facade is None or self.profile is None:
+            self.status.showMessage(recon_text(
+                "La reconciliación requiere el motor de operaciones."
+            ))
+            return
+        dialog = ReconciliationDialog(facade, self.profile.id, self)
+        dialog.block_cleared.connect(self._on_reconciliation_cleared)
+        dialog.exec()
+
+    def _on_reconciliation_required(self, _blocked=None) -> None:
+        self._open_reconciliation_dialog()
+
+    def _on_reconciliation_cleared(self) -> None:
+        from gipler.gui.reconciliation_dialog import recon_text
+
+        self.status.showMessage(recon_text(
+            "Reconciliación resuelta; actualizando el análisis."
+        ))
+        self._global_reanalyze()
+
     def _workspace_menu(self) -> QMenu:
+        from gipler.gui.reconciliation_dialog import recon_text
+
         menu = QMenu(self)
         active = menu.addAction(
             f"Espacio de trabajo activo: {self.profile.name}"
@@ -4975,6 +5007,15 @@ class GiplerWindow(QMainWindow):
         menu.addAction(
             _workspace_text("Administrar espacios de trabajo"), self._manage_profiles
         )
+        menu.addSeparator()
+        reconcile_action = menu.addAction(
+            recon_text("Resolver reconciliación…")
+        )
+        reconcile_action.setEnabled(
+            getattr(self, "engine_facade", None) is not None
+            and self.profile is not None
+        )
+        reconcile_action.triggered.connect(self._open_reconciliation_dialog)
         menu.addSeparator()
         menu.addAction(
             QCoreApplication.translate("Gipler.Settings", "Configuración"),

@@ -17,6 +17,7 @@ from gipler_engine.contracts.commands import (
     RejectOperation,
     StartOperation,
 )
+from gipler_engine.contracts.errors import Blocked
 from gipler_engine.contracts.read_models import (
     OperationPlanView,
     OperationResultView,
@@ -48,6 +49,7 @@ class EngineOperationsController(QObject):
     execution_cancelled = Signal(object)
     execution_cancelling = Signal(object)
     execution_uncertain = Signal(object)
+    reconciliation_required = Signal(object)
     failed = Signal(str)
     invalidated = Signal(str)
     cleared = Signal()
@@ -358,6 +360,11 @@ class EngineOperationsController(QObject):
             return None
         try:
             handle = self.facade.start_operation(StartOperation(plan.plan_id))
+        except Blocked as exc:
+            self._emit_failed(f"{type(exc).__name__}: {exc}")
+            if getattr(exc, "code", "") == "EXECUTION_UNRESOLVED":
+                self.reconciliation_required.emit(exc)
+            return None
         except Exception as exc:
             self._emit_failed(f"{type(exc).__name__}: {exc}")
             return None

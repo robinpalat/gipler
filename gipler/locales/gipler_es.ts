@@ -1660,4 +1660,182 @@ Detalle técnico:
 %1</translation>
     </message>
   </context>
+  <context>
+    <name>Gipler.Reconciliation</name>
+    <message>
+      <source>Resolver reconciliación</source>
+      <translation>Resolver reconciliación</translation>
+    </message>
+    <message>
+      <source>Actualizar</source>
+      <translation>Actualizar</translation>
+    </message>
+    <message>
+      <source>Validar plan</source>
+      <translation>Validar plan</translation>
+    </message>
+    <message>
+      <source>Ejecutar acción…</source>
+      <translation>Ejecutar acción…</translation>
+    </message>
+    <message>
+      <source>Cerrar</source>
+      <translation>Cerrar</translation>
+    </message>
+    <message>
+      <source>No quedan ejecuciones pendientes en este espacio de trabajo: el bloqueo está resuelto.</source>
+      <translation>No quedan ejecuciones pendientes en este espacio de trabajo: el bloqueo está resuelto.</translation>
+    </message>
+    <message>
+      <source>sin riesgos declarados</source>
+      <translation>sin riesgos declarados</translation>
+    </message>
+    <message>
+      <source>Confirmar acción de recuperación</source>
+      <translation>Confirmar acción de recuperación</translation>
+    </message>
+    <message>
+      <source>Ejecuciones pendientes de reconciliación:</source>
+      <translation>Ejecuciones pendientes de reconciliación:</translation>
+    </message>
+    <message>
+      <source>Incidentes detectados:</source>
+      <translation>Incidentes detectados:</translation>
+    </message>
+    <message>
+      <source>Acciones de recuperación:</source>
+      <translation>Acciones de recuperación:</translation>
+    </message>
+    <message>
+      <source>Intención: </source>
+      <translation>Intención: </translation>
+    </message>
+    <message>
+      <source>Ruta: </source>
+      <translation>Ruta: </translation>
+    </message>
+    <message>
+      <source>Estado: </source>
+      <translation>Estado: </translation>
+    </message>
+    <message>
+      <source>Condiciones: </source>
+      <translation>Condiciones: </translation>
+    </message>
+    <message>
+      <source>Seleccione una acción del plan.</source>
+      <translation>Seleccione una acción del plan.</translation>
+    </message>
+    <message numerus="yes">
+      <source>%n ejecución(es) pendiente(s) · %1 incidente(s)</source>
+      <translation>
+        <numerusform>%n ejecución pendiente · %1 incidente(s)</numerusform>
+        <numerusform>%n ejecuciones pendientes · %1 incidente(s)</numerusform>
+      </translation>
+    </message>
+    <message>
+      <source>Incógnitas: </source>
+      <translation>Incógnitas: </translation>
+    </message>
+    <message>
+      <source>Contexto: </source>
+      <translation>Contexto: </translation>
+    </message>
+    <message>
+      <source>Contexto: no verificado contra la configuración del espacio.</source>
+      <translation>Contexto: no verificado contra la configuración del espacio.</translation>
+    </message>
+    <message>
+      <source>La acción no es admisible: </source>
+      <translation>La acción no es admisible: </translation>
+    </message>
+    <message>
+      <source>bloqueo resuelto.</source>
+      <translation>bloqueo resuelto.</translation>
+    </message>
+    <message>
+      <source>aún quedan pendientes en este espacio de trabajo.</source>
+      <translation>aún quedan pendientes en este espacio de trabajo.</translation>
+    </message>
+    <message>
+      <source>No se pudieron leer las ejecuciones pendientes: </source>
+      <translation>No se pudieron leer las ejecuciones pendientes: </translation>
+    </message>
+    <message>
+      <source>No se pudieron leer los incidentes: </source>
+      <translation>No se pudieron leer los incidentes: </translation>
+    </message>
+    <message>
+      <source>No se pudo planificar la recuperación: </source>
+      <translation>No se pudo planificar la recuperación: </translation>
+    </message>
+    <message>
+      <source> · no admisible: </source>
+      <translation> · no admisible: </translation>
+    </message>
+    <message>
+      <source>Motivo: </source>
+      <translation>Motivo: </translation>
+    </message>
+    <message>
+      <source>Riesgos: </source>
+      <translation>Riesgos: </translation>
+    </message>
+    <message>
+      <source>Precondiciones: </source>
+      <translation>Precondiciones: </translation>
+    </message>
+    <message>
+      <source>La validación del plan falló: </source>
+      <translation>La validación del plan falló: </translation>
+    </message>
+    <message>
+      <source>La ejecución de recuperación falló: </source>
+      <translation>La ejecución de recuperación falló: </translation>
+    </message>
+    <message>
+      <source>Resultado: %1%2</source>
+      <translation>Resultado: %1%2</translation>
+    </message>
+    <message>
+      <source>Plan validado: estado %1 · admisibles %2/%3</source>
+      <translation>Plan validado: estado %1 · admisibles %2/%3</translation>
+    </message>
+    <message>
+      <source>Plan %1 · estado %2 · admisibles %3/%4</source>
+      <translation>Plan %1 · estado %2 · admisibles %3/%4</translation>
+    </message>
+    <message>
+      <source>¿Ejecutar «%1» sobre «%2»?
+
+Raíz maestra: %3
+Raíz de referencia: %4
+
+Riesgos:
+%5
+
+La acción puede modificar archivos del espacio de trabajo.</source>
+      <translation>¿Ejecutar «%1» sobre «%2»?
+
+Raíz maestra: %3
+Raíz de referencia: %4
+
+Riesgos:
+%5
+
+La acción puede modificar archivos del espacio de trabajo.</translation>
+    </message>
+    <message>
+      <source>Reconciliación resuelta; actualizando el análisis.</source>
+      <translation>Reconciliación resuelta; actualizando el análisis.</translation>
+    </message>
+    <message>
+      <source>Resolver reconciliación…</source>
+      <translation>Resolver reconciliación…</translation>
+    </message>
+    <message>
+      <source>La reconciliación requiere el motor de operaciones.</source>
+      <translation>La reconciliación requiere el motor de operaciones.</translation>
+    </message>
+  </context>
 </TS>

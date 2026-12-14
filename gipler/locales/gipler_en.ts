@@ -5459,4 +5459,182 @@ Technical detail:
 %1</translation>
     </message>
   </context>
+  <context>
+    <name>Gipler.Reconciliation</name>
+    <message>
+      <source>Resolver reconciliación</source>
+      <translation>Resolve reconciliation</translation>
+    </message>
+    <message>
+      <source>Actualizar</source>
+      <translation>Refresh</translation>
+    </message>
+    <message>
+      <source>Validar plan</source>
+      <translation>Validate plan</translation>
+    </message>
+    <message>
+      <source>Ejecutar acción…</source>
+      <translation>Execute action…</translation>
+    </message>
+    <message>
+      <source>Cerrar</source>
+      <translation>Close</translation>
+    </message>
+    <message>
+      <source>No quedan ejecuciones pendientes en este espacio de trabajo: el bloqueo está resuelto.</source>
+      <translation>No pending executions remain in this workspace: the block is resolved.</translation>
+    </message>
+    <message>
+      <source>sin riesgos declarados</source>
+      <translation>no declared risks</translation>
+    </message>
+    <message>
+      <source>Confirmar acción de recuperación</source>
+      <translation>Confirm recovery action</translation>
+    </message>
+    <message>
+      <source>Ejecuciones pendientes de reconciliación:</source>
+      <translation>Executions pending reconciliation:</translation>
+    </message>
+    <message>
+      <source>Incidentes detectados:</source>
+      <translation>Detected incidents:</translation>
+    </message>
+    <message>
+      <source>Acciones de recuperación:</source>
+      <translation>Recovery actions:</translation>
+    </message>
+    <message>
+      <source>Intención: </source>
+      <translation>Intent: </translation>
+    </message>
+    <message>
+      <source>Ruta: </source>
+      <translation>Path: </translation>
+    </message>
+    <message>
+      <source>Estado: </source>
+      <translation>Status: </translation>
+    </message>
+    <message>
+      <source>Condiciones: </source>
+      <translation>Conditions: </translation>
+    </message>
+    <message>
+      <source>Seleccione una acción del plan.</source>
+      <translation>Select an action from the plan.</translation>
+    </message>
+    <message numerus="yes">
+      <source>%n ejecución(es) pendiente(s) · %1 incidente(s)</source>
+      <translation>
+        <numerusform>%n pending execution · %1 incident(s)</numerusform>
+        <numerusform>%n pending executions · %1 incident(s)</numerusform>
+      </translation>
+    </message>
+    <message>
+      <source>Incógnitas: </source>
+      <translation>Unknowns: </translation>
+    </message>
+    <message>
+      <source>Contexto: </source>
+      <translation>Context: </translation>
+    </message>
+    <message>
+      <source>Contexto: no verificado contra la configuración del espacio.</source>
+      <translation>Context: not verified against the workspace configuration.</translation>
+    </message>
+    <message>
+      <source>La acción no es admisible: </source>
+      <translation>The action is not admissible: </translation>
+    </message>
+    <message>
+      <source>bloqueo resuelto.</source>
+      <translation>block resolved.</translation>
+    </message>
+    <message>
+      <source>aún quedan pendientes en este espacio de trabajo.</source>
+      <translation>items still pending in this workspace.</translation>
+    </message>
+    <message>
+      <source>No se pudieron leer las ejecuciones pendientes: </source>
+      <translation>Could not read pending executions: </translation>
+    </message>
+    <message>
+      <source>No se pudieron leer los incidentes: </source>
+      <translation>Could not read incidents: </translation>
+    </message>
+    <message>
+      <source>No se pudo planificar la recuperación: </source>
+      <translation>Could not plan recovery: </translation>
+    </message>
+    <message>
+      <source> · no admisible: </source>
+      <translation> · not admissible: </translation>
+    </message>
+    <message>
+      <source>Motivo: </source>
+      <translation>Reason: </translation>
+    </message>
+    <message>
+      <source>Riesgos: </source>
+      <translation>Risks: </translation>
+    </message>
+    <message>
+      <source>Precondiciones: </source>
+      <translation>Preconditions: </translation>
+    </message>
+    <message>
+      <source>La validación del plan falló: </source>
+      <translation>Plan validation failed: </translation>
+    </message>
+    <message>
+      <source>La ejecución de recuperación falló: </source>
+      <translation>Recovery execution failed: </translation>
+    </message>
+    <message>
+      <source>Resultado: %1%2</source>
+      <translation>Result: %1%2</translation>
+    </message>
+    <message>
+      <source>Plan validado: estado %1 · admisibles %2/%3</source>
+      <translation>Plan validated: state %1 · admissible %2/%3</translation>
+    </message>
+    <message>
+      <source>Plan %1 · estado %2 · admisibles %3/%4</source>
+      <translation>Plan %1 · state %2 · admissible %3/%4</translation>
+    </message>
+    <message>
+      <source>¿Ejecutar «%1» sobre «%2»?
+
+Raíz maestra: %3
+Raíz de referencia: %4
+
+Riesgos:
+%5
+
+La acción puede modificar archivos del espacio de trabajo.</source>
+      <translation>Execute «%1» on «%2»?
+
+Master root: %3
+Reference root: %4
+
+Risks:
+%5
+
+The action may modify files in the workspace.</translation>
+    </message>
+    <message>
+      <source>Reconciliación resuelta; actualizando el análisis.</source>
+      <translation>Reconciliation resolved; updating the analysis.</translation>
+    </message>
+    <message>
+      <source>Resolver reconciliación…</source>
+      <translation>Resolve reconciliation…</translation>
+    </message>
+    <message>
+      <source>La reconciliación requiere el motor de operaciones.</source>
+      <translation>Reconciliation requires the operations engine.</translation>
+    </message>
+  </context>
 </TS>

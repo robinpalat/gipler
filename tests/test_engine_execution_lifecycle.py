@@ -214,11 +214,17 @@ def test_shutdown_finalization_marks_only_own_unresolved_records(
         ))
         changed = container.facade.finalize_shutdown_file_executions("closing")
         assert [item.execution_id for item in changed] == ["exec-own"]
-        assert store.get_file_execution("exec-own").state == "INTERRUPTED"
+        # Shutdown records the uncertainty for reconciliation. The state is
+        # terminal but non-blocking, so the reference is not locked out
+        # forever after closing Gipler mid-operation.
+        assert (
+            store.get_file_execution("exec-own").state
+            == "RECONCILIATION_REQUIRED"
+        )
         assert store.get_file_execution("exec-foreign").state == "ACTIVE"
         assert (
             container.facade.get_operation_status("exec-own").code
-            == "INTERRUPTED"
+            == "RECONCILIATION_REQUIRED"
         )
     finally:
         container.shutdown(timeout_seconds=1.0)
