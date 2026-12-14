@@ -62,7 +62,7 @@ def test_membership_rules_are_relative_and_hierarchical() -> None:
     )
     master_paths = ["vendor/lib/x.js", "src/app.js", "docs/readme.md"]
     assert focus_paths(master_paths, rules) == {"src/app.js", "docs/readme.md"}
-    assert analysis_paths(master_paths, rules) == {"src/app.js"}
+    assert analysis_paths(master_paths, rules) == {"src/app.js", "docs/readme.md"}
 
 
 def test_comparison_and_relevance_basics() -> None:

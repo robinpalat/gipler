@@ -266,14 +266,18 @@ def test_missing_fingerprint_unstable_and_error_entries_are_not_comparable(tmp_p
     assert "ERROR_ENTRY" in results["error"].evidence.codes
 
 
-def test_e_r_path_stays_in_master_and_produces_new(tmp_path: Path) -> None:
+def test_e_r_path_is_suppressed_from_comparison_results(tmp_path: Path) -> None:
     effective = _effective(
         (_entry("excluded.txt"),),
         (),
         excluded=("excluded.txt",),
     )
-    results = _by_path(_results(effective))
-    assert results["excluded.txt"].outcome.value == "ONLY_MASTER"
+    # E_R stays exclusive to the reference inventory: the master entry is kept
+    # there, but it is not presented as a residual ONLY_MASTER difference.
+    assert "excluded.txt" in {
+        entry.relative_path.value for entry in effective.master_entries
+    }
+    assert _by_path(_results(effective)) == {}
 
 
 def test_i_r_reference_only_path_does_not_create_artificial_missing(tmp_path: Path) -> None:
@@ -299,7 +303,7 @@ def test_comparison_does_not_mutate_effective_inventories(tmp_path: Path) -> Non
     assert effective.reference_entries == before_reference
     assert all(any(entry is original for original in before_master)
                for entry in effective.master_entries)
-    assert _by_path(results)["excluded.txt"].outcome.value == "ONLY_MASTER"
+    assert "excluded.txt" not in _by_path(results)
     assert _by_path(results)["same.txt"].outcome.value == "IDENTICAL"
 
 

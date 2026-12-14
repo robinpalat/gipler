@@ -202,7 +202,7 @@ def test_i_r_file_and_directory_affect_master_scope_only(tmp_path: Path) -> None
     )
 
 
-def test_e_r_file_and_directory_remove_paths_from_both_analysis_sides(tmp_path: Path) -> None:
+def test_e_r_file_and_directory_remove_paths_from_reference_side_only(tmp_path: Path) -> None:
     master = _capture((
         _entry("a.txt"),
         _entry("vendor"),
@@ -221,8 +221,9 @@ def test_e_r_file_and_directory_remove_paths_from_both_analysis_sides(tmp_path: 
     effective = MembershipService(()).effective_inventory(
         "A", master, reference, rules=rules
     )
-    assert "a.txt" not in _paths(effective.master_entries)
-    assert "vendor/x.py" not in _paths(effective.master_entries)
+    assert "a.txt" in _paths(effective.master_entries)
+    assert "vendor" in _paths(effective.master_entries)
+    assert "vendor/x.py" in _paths(effective.master_entries)
     assert "vendor2/x.py" in _paths(effective.master_entries)
     assert "a.txt" not in _paths(effective.reference_entries)
     assert "vendor/x.py" not in _paths(effective.reference_entries)
@@ -232,7 +233,7 @@ def test_e_r_file_and_directory_remove_paths_from_both_analysis_sides(tmp_path: 
     )
 
 
-def test_e_r_reference_authority_removes_example_tree_from_both_sides(
+def test_e_r_reference_authority_removes_example_tree_from_reference_side_only(
     tmp_path: Path,
 ) -> None:
     master = _capture((
@@ -255,12 +256,45 @@ def test_e_r_reference_authority_removes_example_tree_from_both_sides(
     )
     master_paths = _paths(effective.master_entries)
     reference_paths = _paths(effective.reference_entries)
-    assert master_paths == {"src/file.py", "README.md"}
+    assert master_paths == {"src/file.py", "test/unit.py", "tool/run.py", "README.md"}
     assert reference_paths == {"src/file.py", "README.md"}
     assert effective.excluded_paths == (
         RelativePath("test"), RelativePath("tool"),
     )
     assert effective.indeterminate_paths == ()
+
+
+def test_e_r_does_not_modify_master_membership(tmp_path: Path) -> None:
+    master = _capture((_entry("shared.txt"), _entry("master_only.txt")))
+    reference = _capture((
+        _entry_for_reference(_capture(()), "shared.txt"),
+    ), root_id="reference")
+    effective = MembershipService(()).effective_inventory(
+        "A", master, reference,
+        rules=(_rule("A", MembershipDomain.REFERENCE, "shared.txt"),),
+    )
+    assert _paths(effective.master_entries) == {"shared.txt", "master_only.txt"}
+    assert _paths(effective.reference_entries) == set()
+    assert effective.excluded_paths == (RelativePath("shared.txt"),)
+    assert effective.indeterminate_paths == ()
+
+
+def test_i_m_does_not_modify_reference_membership(tmp_path: Path) -> None:
+    master = _capture((_entry("shared.txt"),))
+    reference = _capture((
+        _entry_for_reference(_capture(()), "shared.txt"),
+        _entry_for_reference(_capture(()), "reference_only.txt"),
+    ), root_id="reference")
+    effective = MembershipService(()).effective_inventory(
+        "A", master, reference,
+        rules=(_rule("A", MembershipDomain.MASTER, "shared.txt"),),
+    )
+    assert _paths(effective.master_entries) == set()
+    assert _paths(effective.reference_entries) == {
+        "shared.txt", "reference_only.txt",
+    }
+    assert effective.indeterminate_paths == (RelativePath("shared.txt"),)
+    assert effective.excluded_paths == ()
 
 
 def test_directory_remains_structural_when_all_children_are_indeterminate(
@@ -652,7 +686,7 @@ def test_multiple_references_are_processed_independently(tmp_path: Path) -> None
     effective = service.effective_inventories(("A", "B"), master, references)
     assert len(effective) == 2
     assert _paths(effective[0].master_entries) == {"b.txt"}
-    assert _paths(effective[1].master_entries) == {"a.txt"}
+    assert _paths(effective[1].master_entries) == {"a.txt", "b.txt"}
     assert _paths(effective[1].reference_entries) == set()
 
 

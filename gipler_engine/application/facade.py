@@ -87,7 +87,11 @@ from ..domain.operations.plan import (
 )
 from ..domain.psr import ReferenceSnapshot
 from .analysis.capture import InventoryCaptureService
-from .analysis.comparison import ComparisonService, suppress_indeterminate_results
+from .analysis.comparison import (
+    ComparisonService,
+    suppress_excluded_results,
+    suppress_indeterminate_results,
+)
 from .analysis.membership import EffectiveInventory
 from .analysis.scope import ScopeProjection, project_reference_scope
 from .scope.initialization import build_reference_scope_initialization
@@ -2617,12 +2621,15 @@ class EngineFacadeService:
             comparisons = (
                 ()
                 if effective.validity is CaptureStatus.INVALID
-                else suppress_indeterminate_results(
-                    self.comparison.compare(
-                        projection.master_entries,
-                        projection.reference_entries,
+                else suppress_excluded_results(
+                    suppress_indeterminate_results(
+                        self.comparison.compare(
+                            projection.master_entries,
+                            projection.reference_entries,
+                        ),
+                        effective.indeterminate_paths,
                     ),
-                    effective.indeterminate_paths,
+                    effective.excluded_paths,
                 )
             )
             assembled = self.assembler.analysis_result(

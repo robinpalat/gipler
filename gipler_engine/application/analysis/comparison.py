@@ -27,6 +27,28 @@ def suppress_indeterminate_results(
     )
 
 
+def suppress_excluded_results(
+    results: Iterable[ComparisonResult],
+    excluded_paths: Iterable[RelativePath],
+) -> tuple[ComparisonResult, ...]:
+    """Remove comparison results covered by a reference exclusion (E_R).
+
+    E_R remains exclusive to the reference inventory; this only stops the
+    surviving Master entry from being presented as a residual ONLY_MASTER
+    difference. Unrelated paths are unaffected.
+    """
+    paths = tuple(excluded_paths)
+    if not paths:
+        return tuple(results)
+    return tuple(
+        result for result in results
+        if not any(
+            covers_path(path.value, result.relative_path.value)
+            for path in paths
+        )
+    )
+
+
 class ComparisonService:
     """Compares effective inventories produced by Membership."""
 
@@ -45,10 +67,14 @@ class ComparisonService:
             effective.master_entries,
             effective.reference_entries,
         )
-        # An I_R-covered master path is outside this reference's comparison
+        # An I_M-covered master path is outside this reference's comparison
         # scope. If a stale/reference-side capture still contains that path, it
-        # must not appear as an artificial MISSING. E_R is already applied to
-        # both effective inventories by MembershipService.
-        return suppress_indeterminate_results(
-            results, effective.indeterminate_paths
+        # must not appear as an artificial MISSING. E_R applies only to the
+        # reference inventory, so its surviving Master entries are suppressed
+        # here instead of being shown as residual ONLY_MASTER differences.
+        return suppress_excluded_results(
+            suppress_indeterminate_results(
+                results, effective.indeterminate_paths
+            ),
+            effective.excluded_paths,
         )

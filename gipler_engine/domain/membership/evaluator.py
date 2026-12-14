@@ -21,8 +21,8 @@ def focus_paths(master_paths: Iterable[str], rules: Iterable[MembershipRule]) ->
     return _covered(master_paths, rules, MembershipDomain.MASTER)
 
 def analysis_paths(master_paths: Iterable[str], rules: Iterable[MembershipRule]) -> set[str]:
-    focus = focus_paths(master_paths, rules)
-    return _covered(focus, rules, MembershipDomain.REFERENCE)
+    # Master membership depends on I_M only; E_R never removes Master paths.
+    return focus_paths(master_paths, rules)
 
 def comparison_domain(master_paths: Iterable[str], rules: Iterable[MembershipRule]) -> set[str]:
     return analysis_paths(master_paths, rules)

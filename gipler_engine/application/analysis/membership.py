@@ -143,11 +143,6 @@ class MembershipService:
         master_entries = self._filter_entries(
             master_capture, domain_rules, MembershipDomain.MASTER
         )
-        # E_R is authored by the Reference and defines its interest scope.
-        # It therefore removes the corresponding paths from Master as well.
-        master_entries = self._filter_entry_tuple(
-            master_entries, domain_rules, MembershipDomain.REFERENCE
-        )
         reference_entries = self._filter_entries(
             reference_capture, domain_rules, MembershipDomain.REFERENCE
         )

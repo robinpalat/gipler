@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from gipler_engine.application.analysis.comparison import ComparisonService
 from gipler_engine.application.analysis.membership import MembershipService
 from gipler_engine.application.psr.exclusion import (
     build_snapshot_exclusion_proposal,
@@ -98,9 +99,19 @@ def _proposal(
     )
     views = entry_views
     if views is None:
-        views = (
-            _view(entry.relative_path.value, entry.kind.value)
+        # The proposal consumes the entries presented by the comparison layer
+        # (as get_snapshot_exclusion_proposal does), not the raw capture.
+        kinds = {
+            entry.relative_path.value: entry.kind.value
             for entry in master.entries
+        }
+        views = tuple(
+            _view(
+                result.relative_path.value,
+                kinds.get(result.relative_path.value, "FILE"),
+                comparison=result.outcome.value,
+            )
+            for result in ComparisonService().compare_effective(effective)
         )
     proposal = build_snapshot_exclusion_proposal(
         effective,
@@ -197,6 +208,11 @@ def test_e_r_excludes_physical_files_from_proposal() -> None:
     ), rules=rules)
     assert proposal.file_candidates == ("outside/b.txt",)
     assert proposal.directory_candidates == ("outside",)
+    # E_R stays exclusive to the reference inventory: the master entry is not
+    # removed there, it is only absent from the presented comparison entries.
+    assert "inside/a.txt" in {
+        entry.relative_path.value for entry in effective.master_entries
+    }
 
 
 def test_symlink_is_not_traversed_or_proposed_as_file() -> None:
