@@ -33,6 +33,7 @@ from gipler.gui.temporal_indicator import (
     CheckableItemDelegate,
     TemporalIndicatorDelegate,
 )
+from gipler.report import entry_origin
 from gipler.selection import selection_key_for
 
 MASTER_HEADERS = ("Nombre", "Estado del destino", "Advertencias")
@@ -195,6 +196,7 @@ class PanelProxy(FilterModel):
 
 class ComparisonPanel(QWidget):
     exclude_requested = Signal(str)
+    indeterminate_requested = Signal(str)
     copy_requested = Signal(object, str)
     engine_copy_requested = Signal(object, str)
     incorporate_requested = Signal(object)
@@ -610,7 +612,24 @@ class ComparisonPanel(QWidget):
             menu.addSeparator()
         open_action = menu.addAction(_compare_text("Abrir en explorador"))
         open_action.triggered.connect(lambda: self._open_in_explorer(rel, is_dir))
-        menu.addAction(_compare_text("Excluir")).triggered.connect(lambda: self.exclude_requested.emit(rel))
+        origin = entry_origin(row)
+        if self.legacy_actions_enabled:
+            menu.addAction(_compare_text("Excluir")).triggered.connect(
+                lambda: self.exclude_requested.emit(rel)
+            )
+        elif origin == "master":
+            # Lo exclusivo del maestro pertenece al dominio del maestro: se
+            # marca como indeterminado (I_M), nunca se excluye (E_R).
+            menu.addAction(
+                _compare_text("Marcar como indeterminado")
+            ).triggered.connect(
+                lambda: self.indeterminate_requested.emit(rel)
+            )
+        elif origin == "reference":
+            menu.addAction(_compare_text("Excluir")).triggered.connect(
+                lambda: self.exclude_requested.emit(rel)
+            )
+        # Presente en ambos lados (o desconocido): sin acción de pertenencia.
         if self.operations_enabled and not is_dir and row is not None:
             menu.addSeparator()
             if self._discard_candidate(row):

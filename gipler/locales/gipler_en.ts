@@ -679,6 +679,10 @@ Protection against external processes that ignore locks is limited.</translation
       <source>No se encontraron diferencias</source>
       <translation>No differences were found</translation>
     </message>
+    <message>
+      <source>No se pudo marcar como indeterminado</source>
+      <translation>Could not mark as indeterminate</translation>
+    </message>
   </context>
   <context>
     <name>Gipler.Home</name>
@@ -1246,6 +1250,10 @@ Protection against external processes that ignore locks is limited.</translation
       <source>No hay archivos relevantes pendientes de revisión</source>
       <translation>There are no relevant files pending review</translation>
     </message>
+    <message>
+      <source>Marcar como indeterminado</source>
+      <translation>Mark as indeterminate</translation>
+    </message>
   </context>
   <context>
     <name>Gipler.Compare</name>
@@ -1438,6 +1446,10 @@ Do you want to replace it anyway?</translation>
     <message>
       <source>Resuelva todos los conflictos antes de reemplazar un original.</source>
       <translation>Resolve all conflicts before replacing an original.</translation>
+    </message>
+    <message>
+      <source>Marcar como indeterminado</source>
+      <translation>Mark as indeterminate</translation>
     </message>
   </context>
   <context>
@@ -1995,6 +2007,10 @@ Type: %1</translation>
     <message>
       <source>Sin archivos indeterminados</source>
       <translation>No indeterminate files</translation>
+    </message>
+    <message>
+      <source>Seleccione una Reference activa para marcar mediante Membership.</source>
+      <translation>Select an active Reference to mark through Membership.</translation>
     </message>
   </context>
   <context>

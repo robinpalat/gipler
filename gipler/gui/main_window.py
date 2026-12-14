@@ -610,6 +610,8 @@ class GiplerWindow(QMainWindow):
         self.dest_panel.tree.doubleClicked.connect(self._on_double_clicked)
         self.dev_panel.exclude_requested.connect(lambda p: self.exclude_path(p, self._path_is_dir(p)))
         self.dest_panel.exclude_requested.connect(lambda p: self.exclude_path(p, self._path_is_dir(p)))
+        self.dev_panel.indeterminate_requested.connect(self._mark_indeterminate)
+        self.dest_panel.indeterminate_requested.connect(self._mark_indeterminate)
         self.dev_panel.copy_requested.connect(
             lambda row, side: self._copy_row_to_destination(
                 row, direction="to_reference"
@@ -2063,6 +2065,9 @@ class GiplerWindow(QMainWindow):
             lambda row: self.exclude_path(
                 row.path, self._path_is_dir(row.path)
             )
+        )
+        self.inicio_panel.indeterminate_requested.connect(
+            self._mark_indeterminate
         )
         self.inicio_panel.explorer_requested.connect(self._open_relevant_in_explorer)
         self.inicio_panel.copy_selection_changed.connect(
@@ -5242,6 +5247,30 @@ class GiplerWindow(QMainWindow):
         theme = load_preference()
         apply_theme(theme)
         self.tree_model.semantic_theme = theme
+
+    def _mark_indeterminate(self, entry_or_path) -> None:
+        """Registra un elemento del maestro como indeterminado (I_M).
+
+        Reutiliza ``MembershipController.add_indeterminate``; no crea lógica
+        de pertenencia nueva ni toca archivos. Un directorio cubre a sus
+        descendientes mediante la cobertura de rutas del motor.
+        """
+        path = getattr(entry_or_path, "path", entry_or_path)
+        if not isinstance(path, str) or not path:
+            return
+        controller = self._membership_controller()
+        if controller is None:
+            self.status.showMessage(
+                _admin_text("Seleccione una Reference activa para marcar mediante "
+                "Membership.")
+            )
+            return
+        try:
+            controller.add_indeterminate(str(path).rstrip("/"))
+        except Exception as exc:
+            show_error(self, _nav_text("No se pudo marcar como indeterminado"), exc)
+            return
+        self._invalidate_after_membership_change()
 
     def exclude_path(self, rel: str, is_dir: bool) -> None:
         """Apply the active membership exclusion without touching files.

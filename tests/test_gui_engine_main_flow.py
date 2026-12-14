@@ -396,11 +396,17 @@ def test_engine_directory_exclusion_uses_membership_from_all_contexts(
             )
             menu = window.inicio_panel.context_menu_for(item)
             assert menu is not None
-            exclude = next(
-                action for action in menu.actions()
-                if action.text() == "Excluir"
-            )
-            exclude.trigger()
+            texts = {action.text() for action in menu.actions()}
+            # Contenido presente en ambos dominios: sin exclusión ambigua ni
+            # indeterminación implícita.
+            assert "Excluir" not in texts
+            assert "Marcar como indeterminado" not in texts
+            rules = window._workspace_adapter.membership_rules("principal")
+            assert ("REFERENCE", "scope") not in rules
+            assert ("MASTER", "scope") not in rules
+            assert (master / "scope" / "file.txt").read_text() == before_master
+            assert (reference / "scope" / "file.txt").read_text() == before_reference
+            return
 
         _wait_engine(window, "principal")
         assert window._engine_result is not None

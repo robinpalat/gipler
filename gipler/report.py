@@ -59,6 +59,37 @@ def display_axis_b(value) -> str:
     return _git_text(label)
 
 
+def entry_origin(row) -> str:
+    """Origen de una fila: ``master``, ``reference``, ``both`` o ``""``.
+
+    Prefiere la presencia por lado ya escaneada (``meta_a``/``meta_b``) y cae
+    al eje de comparación cuando no está disponible. No consulta el sistema
+    de archivos.
+    """
+    if row is None:
+        return ""
+    meta_a = getattr(row, "meta_a", None)
+    meta_b = getattr(row, "meta_b", None)
+    if meta_a is not None and meta_b is not None:
+        in_master = bool(meta_a.exists)
+        in_reference = bool(meta_b.exists)
+        if in_master and not in_reference:
+            return "master"
+        if in_reference and not in_master:
+            return "reference"
+        if in_master and in_reference:
+            return "both"
+        return ""
+    axis = str(getattr(row, "axis_a", "") or "")
+    if axis == "new_in_dev":
+        return "master"
+    if axis == "missing_in_dev":
+        return "reference"
+    if axis in {"identical", "modified_in_dev", "not_comparable"}:
+        return "both"
+    return ""
+
+
 class Row:
     def __init__(
         self,

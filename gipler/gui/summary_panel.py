@@ -43,7 +43,7 @@ from gipler.gui.filter_combo import FilterComboBox
 from gipler.gui.git_bar import ElidedLabel
 from gipler.gui.navbutton import ComparisonContextLabel
 from gipler.gui.selected_file_presentation import render_selected_file
-from gipler.report import tooltip_text
+from gipler.report import entry_origin, tooltip_text
 from gipler.gui.home_modes import (
     CONTEXT_ACTION_ROLE,
     CONTEXT_ID_ROLE,
@@ -156,6 +156,7 @@ class MetricLabel(QLabel):
 class SummaryPanel(QFrame):
     open_requested = Signal(object)
     exclude_requested = Signal(object)
+    indeterminate_requested = Signal(object)
     explorer_requested = Signal(object)
     copy_selection_changed = Signal(object, bool)
     # (ruta relativa, id de referencia) — decisión de pertenencia, nunca copia.
@@ -2555,10 +2556,28 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             incorporate.triggered.connect(
                 lambda: self.incorporate_requested.emit(row)
             )
-        exclude_action = menu.addAction(_home_text("Excluir"))
-        exclude_action.triggered.connect(
-            lambda: self.exclude_requested.emit(target)
-        )
+        if not self.legacy_actions_enabled:
+            # Dominios separados: lo exclusivo del maestro no se excluye (E_R);
+            # se marca como indeterminado (I_M). Lo compartido no ofrece una
+            # exclusión ambigua que oculte ambos dominios.
+            origin = entry_origin(row)
+            if origin == "master":
+                indeterminate_action = menu.addAction(
+                    _home_text("Marcar como indeterminado")
+                )
+                indeterminate_action.triggered.connect(
+                    lambda: self.indeterminate_requested.emit(target)
+                )
+            elif origin == "reference":
+                exclude_action = menu.addAction(_home_text("Excluir"))
+                exclude_action.triggered.connect(
+                    lambda: self.exclude_requested.emit(target)
+                )
+        else:
+            exclude_action = menu.addAction(_home_text("Excluir"))
+            exclude_action.triggered.connect(
+                lambda: self.exclude_requested.emit(target)
+            )
         if row is not None and self.legacy_actions_enabled:
             menu.addSeparator()
             if self._discard_candidate(row):
