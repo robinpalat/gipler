@@ -12,7 +12,7 @@ import unittest
 from .helpers import commit_all, git, make_profile, make_repo, write
 
 from gipler.comparator import compare_pair
-from gipler.report import Row, markers, state_detail, tooltip_text
+from gipler.report import Row, RowMeta, markers, state_detail, tooltip_text
 from gipler.scanner import Entry, git_change_details, scan_tree
 
 
@@ -29,7 +29,7 @@ class MarkerSemanticsTests(unittest.TestCase):
         self.assertFalse(_row(a="identical", b="tracked_clean").asterisk)
 
     def test_perm_marker_is_orthogonal_to_axis_a(self):
-        r = _row(a="identical", perm="755→644 · bit ejecutable")
+        r = _row(a="identical", perm="755→644")
         self.assertTrue(r.perm_marker)
         self.assertEqual(r.axis_a, "identical")
         self.assertFalse(r.asterisk)
@@ -47,8 +47,24 @@ class MarkerSemanticsTests(unittest.TestCase):
             "contenido · staged",
         )
         self.assertEqual(
-            state_detail(_row(perm="755→644 · bit ejecutable")),
-            "⌀ 755→644 · bit ejecutable",
+            state_detail(
+                _row(
+                    perm="755→644",
+                    meta_a=RowMeta(exists=True, mode=0o755),
+                    meta_b=RowMeta(exists=True, mode=0o644),
+                )
+            ),
+            "⌀ 755→644 · permiso de ejecución modificado",
+        )
+        self.assertEqual(
+            state_detail(
+                _row(
+                    perm="644→600",
+                    meta_a=RowMeta(exists=True, mode=0o644),
+                    meta_b=RowMeta(exists=True, mode=0o600),
+                )
+            ),
+            "⌀ 644→600",
         )
 
     def test_tooltip_carries_markers_and_detail(self):
@@ -176,8 +192,9 @@ class AnalysisPermisosTests(unittest.TestCase):
             target = next(r for r in rows if r.path == "main.sh")
             self.assertEqual(target.axis_a, "identical")
             self.assertEqual(target.axis_b, "tracked_clean")
-            self.assertEqual(target.perm, "755→644 · bit ejecutable")
+            self.assertEqual(target.perm, "755→644")
             self.assertTrue(target.perm_marker)
+            self.assertTrue(target.exec_bit_changed)
 
     def test_asterisk_end_to_end_with_pending_content(self):
         from gipler.profile_analysis import analyze_profile
@@ -209,8 +226,10 @@ class GuiMarkerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QGuiApplication
         from PySide6.QtWidgets import QApplication
 
+        QGuiApplication.setDesktopFileName("gipler")
         cls.app = QApplication.instance() or QApplication([])
 
     def _window(self, rows):
@@ -305,9 +324,11 @@ class GuiMarkerTests(unittest.TestCase):
         self.assertIn("not_comparable", AXIS_A)
         rows = [_row("nc.sh", a="not_comparable", b="tracked_clean")]
         w = self._window(rows)
-        self.assertIn("not_comparable", [w.axis_a_box.itemText(i)
+        self.assertIn("not_comparable", [w.axis_a_box.itemData(i)
                                          for i in range(w.axis_a_box.count())])
-        w.axis_a_box.setCurrentText("not_comparable")
+        w.axis_a_box.setCurrentIndex(
+            w.axis_a_box.findData("not_comparable")
+        )
         from gipler.gui.models.filter_model import visible_file_count
 
         self.assertEqual(visible_file_count(w.proxy), 1)

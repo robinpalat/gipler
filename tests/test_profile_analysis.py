@@ -5,7 +5,12 @@ import os
 import tempfile
 import unittest
 
-from gipler.profile import Profile, Source, capture_source_baseline
+from gipler.profile import (
+    Profile,
+    ProfileError,
+    Source,
+    capture_source_baseline,
+)
 from gipler.profile_analysis import analyze_profile
 from gipler.recognition import MembershipState, recognize_path
 
@@ -122,6 +127,33 @@ class ProfileAnalysisTests(unittest.TestCase):
             "orphan/only-in-reference.txt",
             {entry.path for entry in result.entries},
         )
+
+    def test_rows_carry_scanned_metadata_for_both_sides(self):
+        result = analyze_profile(self.profile)
+        known = next(
+            row
+            for row in result.rows_by_source["src_a0000001"]
+            if row.path == "known.txt"
+        )
+        self.assertTrue(known.meta_a is not None and known.meta_a.exists)
+        self.assertTrue(known.meta_b is not None and known.meta_b.exists)
+        self.assertEqual(known.meta_a.kind, "file")
+        self.assertEqual(known.meta_b.kind, "file")
+        self.assertEqual(known.meta_a.size, len("same"))
+        self.assertEqual(known.meta_a.size, known.meta_b.size)
+        self.assertGreater(known.meta_a.mtime, 0)
+        self.assertGreater(known.meta_a.mode, 0)
+
+        self._write(self.ref_a, "orphan/only-in-reference.txt", "reference")
+        result = analyze_profile(self.profile)
+        missing = next(
+            row
+            for row in result.rows_by_source["src_a0000001"]
+            if row.path == "orphan/only-in-reference.txt"
+        )
+        self.assertTrue(missing.meta_a is not None)
+        self.assertFalse(missing.meta_a.exists)
+        self.assertTrue(missing.meta_b is not None and missing.meta_b.exists)
 
     def test_git_comparison_states_are_scoped_to_recognized_references(self):
         result = analyze_profile(self.profile)
@@ -454,6 +486,33 @@ class ProfileAnalysisTests(unittest.TestCase):
         from gipler.gui.theme import semantic
 
         self.assertEqual(color_for_row(row), semantic("oscuro", "ambiguous"))
+
+
+class ProfileAnalysisIntegrityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = os.path.join(self.tmp.name, "work")
+        self.ref_a = os.path.join(self.tmp.name, "ref-a")
+        self.ref_b = os.path.join(self.tmp.name, "ref-b")
+        for root in (self.work, self.ref_a, self.ref_b):
+            os.makedirs(root)
+            with open(os.path.join(root, "same.txt"), "w", encoding="utf-8") as file:
+                file.write("same\n")
+
+    def test_duplicate_source_ids_are_rejected_before_analysis(self):
+        profile = Profile(
+            id="perfil000001",
+            name="Duplicado",
+            work_dir=self.work,
+            sources=[
+                Source(id="src_dup00000", name="Primera", root=self.ref_a),
+                Source(id="src_dup00000", name="Segunda", root=self.ref_b),
+            ],
+        )
+        with self.assertRaises(ProfileError):
+            analyze_profile(profile)
+        self.assertEqual(len(profile.sources), 2)
 
 
 if __name__ == "__main__":

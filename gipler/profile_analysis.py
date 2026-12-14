@@ -5,13 +5,22 @@ import os
 from dataclasses import dataclass, field
 
 from . import scanner
+from .git_contracts import GitFailure
 from .comparator import compare_pair
 from .copy_policy import (
     entry_copy_blockers,
     entry_copy_decisions,
     entry_copy_status,
 )
-from .profile import BaselineEntry, BaselineStatus, Profile, Source
+from .ignore import PatternsError, validate_patterns
+from .profile import (
+    BaselineEntry,
+    BaselineStatus,
+    Profile,
+    ProfileError,
+    Source,
+    _validated_source_ids,
+)
 from .recognition import (
     MembershipState,
     RecognitionClaim,
@@ -19,7 +28,7 @@ from .recognition import (
     collect_claims,
     resolve_claims,
 )
-from .report import Row
+from .report import Row, RowMeta
 from .selection import (
     make_selection_key,
     selection_key_for_candidates,
@@ -114,11 +123,21 @@ class ProfileAnalysis:
     rows_by_source: dict[str, tuple[Row, ...]] = field(default_factory=dict)
     comparison_roots: dict[str, str] = field(default_factory=dict)
     operation_rows: tuple[Row, ...] = ()
+    # Inventarios físicos completos por referencia, derivados de los mismos
+    # escaneos usados por la comparación (nunca de rows_by_source).
+    reference_inventories: dict[str, tuple[scanner.Entry, ...]] = field(
+        default_factory=dict
+    )
     # Archivos aparecidos tras la línea de base y aún sin referencia asignada.
     unassigned_new: tuple[ProfileEntry, ...] = ()
     # Entradas excluidas: conservan reconocimiento y pertenencia, pero no
     # participan en las colecciones operativas (filas, operaciones, revisión).
     excluded_entries: tuple[ProfileEntry, ...] = ()
+    # Observación Git interna, separada de las filas de presentación.
+    git_observations: dict[str, scanner.GitScanResult] = field(default_factory=dict)
+    git_failure: GitFailure | None = None
+    git_warnings: tuple[GitFailure, ...] = ()
+    git_complete: bool = True
 
     def copy_rows(self) -> list[Row]:
         """Return rows for the existing guarded copy engine, never an alternate engine."""
@@ -139,6 +158,20 @@ class ProfileAnalysis:
             }
         )
         return tuple(entries[path] for path in sorted(entries))
+
+
+def _record_git_observation(
+    source_id: str,
+    observed: scanner.GitScanResult,
+    observations: dict[str, scanner.GitScanResult],
+    failures: list[GitFailure],
+    warnings: list[GitFailure],
+) -> None:
+    """Keep the internal Git observation without changing row semantics."""
+    observations[source_id] = observed
+    if observed.failure is not None:
+        failures.append(observed.failure)
+    warnings.extend(observed.warnings)
 
 
 def _is_git_root(root: str, source: Source) -> bool:
@@ -214,10 +247,7 @@ def _permission_difference(dev_entry: scanner.Entry | None, ref_entry: scanner.E
         or dev_entry.mode == ref_entry.mode
     ):
         return ""
-    text = f"{oct(dev_entry.mode)[2:]}→{oct(ref_entry.mode)[2:]}"
-    if bool(dev_entry.mode & 0o111) != bool(ref_entry.mode & 0o111):
-        text += " · bit ejecutable"
-    return text
+    return f"{oct(dev_entry.mode)[2:]}→{oct(ref_entry.mode)[2:]}"
 
 
 _CONTENT_SAME = "same"
@@ -412,6 +442,23 @@ def _content_matches_elsewhere(
     return tuple(matches)
 
 
+def _row_meta(entry: scanner.Entry | None) -> RowMeta:
+    if entry is None:
+        return RowMeta(exists=False)
+    return RowMeta(
+        exists=bool(entry.exists),
+        kind=entry.ftype,
+        size=entry.size,
+        mtime=entry.mtime,
+        mode=entry.mode,
+        link_target=entry.link_target,
+        sha256=entry.sha256,
+        git_state=entry.git_state,
+        git_change=entry.git_change,
+        git_stage=entry.git_stage,
+    )
+
+
 def _entry_row(
     entry: ProfileEntry,
     source: Source,
@@ -446,26 +493,84 @@ def _entry_row(
         selection_key=selection_key,
         copy_blockers=copy_blockers,
         copy_status=copy_status,
+        meta_a=_row_meta(dev_entry),
+        meta_b=_row_meta(ref_entry),
     )
     row.post_baseline_new = entry.post_baseline_new
     return row
 
 
-def analyze_profile(profile: Profile) -> ProfileAnalysis:
+def placeholder_analysis(profile: Profile) -> ProfileAnalysis:
+    """Empty analysis used while the real startup analysis runs in background."""
+    roots = {source.id: source.root for source in profile.sources}
+    return ProfileAnalysis(
+        profile_id=profile.id,
+        work_dir=profile.work_dir,
+        inventory=WorkspaceInventory(
+            work_dir=profile.work_dir,
+            included=(),
+            excluded=(),
+        ),
+        entries=(),
+        source_entries={},
+        indeterminate=(),
+        snapshot={
+            "dev": {},
+            "repos": {source_id: {} for source_id in roots},
+        },
+        destination_roots=roots,
+        sources=tuple(profile.sources),
+        rows_by_source={},
+        comparison_roots=roots,
+    )
+
+
+def analyze_profile(
+    profile: Profile,
+    *,
+    inventory: WorkspaceInventory | None = None,
+) -> ProfileAnalysis:
     """Run the original scanner/comparator semantics over configured references.
 
     The physical workspace inventory remains the source for Inicio. Reference tabs
     are comparison results and include reference-only paths as ``missing_in_dev``.
+    A caller that already obtained the inventory may supply it to avoid a
+    duplicate scan; the exclusion validation remains identical.
     """
-    inventory = scan_workspace(profile.work_dir, profile.exclusions)
+    _validated_source_ids(profile.sources, profile_id=profile.id)
+    try:
+        exclusions = validate_patterns(
+            profile.exclusions,
+            semantics=profile.exclusion_semantics,
+        )
+    except PatternsError as exc:
+        raise ProfileError(
+            f"exclusiones inválidas en el perfil {profile.id}: {exc}"
+        ) from exc
+    if inventory is None:
+        inventory = scan_workspace(
+            profile.work_dir,
+            exclusions,
+            semantics=profile.exclusion_semantics,
+        )
     work_root = inventory.work_dir
-    work_entries = scanner.scan_tree(work_root, git=False)
+    work_entries_all = scanner.scan_tree(work_root, git=False)
+    git_observations: dict[str, scanner.GitScanResult] = {}
+    git_failures: list[GitFailure] = []
+    git_warnings: list[GitFailure] = []
+    work_entries = {
+        path: entry
+        for path, entry in work_entries_all.items()
+        if not entry.link_is_dir
+    }
 
     comparison_roots: dict[str, str] = {}
     source_entries_raw: dict[str, dict[str, scanner.Entry]] = {}
+    source_entries_all: dict[str, dict[str, scanner.Entry]] = {}
     source_git_roots: set[str] = set()
     destination_roots: dict[str, str] = {}
     destination_entries_raw: dict[str, dict[str, scanner.Entry]] = {}
+    destination_entries_all: dict[str, dict[str, scanner.Entry]] = {}
     destination_git_roots: set[str] = set()
 
     for source in profile.sources:
@@ -475,20 +580,46 @@ def analyze_profile(profile: Profile) -> ProfileAnalysis:
             root = os.path.abspath(os.path.expanduser(source.root))
             if os.path.isdir(root):
                 comparison_roots[source.id] = root
-                source_entries_raw[source.id] = scanner.scan_tree(
-                    root, git=_is_git_root(root, source)
-                )
-                if _is_git_root(root, source):
+                git_root = _is_git_root(root, source)
+                observed = scanner.scan_tree_observed(root, git=git_root)
+                entries = dict(observed.entries)
+                source_entries_all[source.id] = entries
+                source_entries_raw[source.id] = {
+                    path: entry
+                    for path, entry in entries.items()
+                    if not entry.link_is_dir
+                }
+                if git_root:
                     source_git_roots.add(source.id)
+                    _record_git_observation(
+                        source.id,
+                        observed,
+                        git_observations,
+                        git_failures,
+                        git_warnings,
+                    )
         if source.is_destination and source.sync_destination:
             root = os.path.abspath(os.path.expanduser(source.sync_destination))
             if os.path.isdir(root):
                 destination_roots[source.id] = root
-                destination_entries_raw[source.id] = scanner.scan_tree(
-                    root, git=_is_git_root(root, source)
-                )
-                if _is_git_root(root, source):
+                git_root = _is_git_root(root, source)
+                observed = scanner.scan_tree_observed(root, git=git_root)
+                entries = dict(observed.entries)
+                destination_entries_all[source.id] = entries
+                destination_entries_raw[source.id] = {
+                    path: entry
+                    for path, entry in entries.items()
+                    if not entry.link_is_dir
+                }
+                if git_root:
                     destination_git_roots.add(source.id)
+                    _record_git_observation(
+                        source.id,
+                        observed,
+                        git_observations,
+                        git_failures,
+                        git_warnings,
+                    )
 
     baseline_reference_paths = {
         source.id: (
@@ -510,12 +641,15 @@ def analyze_profile(profile: Profile) -> ProfileAnalysis:
     for entries in destination_entries_raw.values():
         all_paths.update(entries)
     excluded_paths = set(excluded_physical_by_path)
-    if profile.exclusions:
+    if exclusions:
         excluded_paths.update(
             path
             for path in all_paths
             if path not in excluded_paths
-            and any(_excluded(path, pattern) for pattern in profile.exclusions)
+            and any(
+                _excluded(path, pattern, profile.exclusion_semantics)
+                for pattern in exclusions
+            )
         )
 
     profile_entries: dict[str, ProfileEntry] = {}
@@ -709,6 +843,14 @@ def analyze_profile(profile: Profile) -> ProfileAnalysis:
                 )
             )
 
+    reference_inventories: dict[str, tuple[scanner.Entry, ...]] = {}
+    for source in profile.sources:
+        entries = source_entries_all.get(source.id)
+        if entries is None:
+            entries = destination_entries_all.get(source.id)
+        if entries is not None:
+            reference_inventories[source.id] = tuple(entries.values())
+
     return ProfileAnalysis(
         profile_id=profile.id,
         work_dir=work_root,
@@ -730,6 +872,7 @@ def analyze_profile(profile: Profile) -> ProfileAnalysis:
         rows_by_source={key: tuple(value) for key, value in source_rows.items()},
         comparison_roots=comparison_roots,
         operation_rows=tuple(operation_rows),
+        reference_inventories=reference_inventories,
         unassigned_new=tuple(
             sorted(
                 (
@@ -743,10 +886,14 @@ def analyze_profile(profile: Profile) -> ProfileAnalysis:
         excluded_entries=tuple(
             excluded_entries[path] for path in sorted(excluded_entries)
         ),
+        git_observations=git_observations,
+        git_failure=git_failures[0] if git_failures else None,
+        git_warnings=tuple(git_warnings),
+        git_complete=not git_failures,
     )
 
 
-def _excluded(path: str, pattern: str) -> bool:
+def _excluded(path: str, pattern: str, semantics: int = 1) -> bool:
     from .ignore import is_excluded
 
-    return is_excluded(path, [pattern])
+    return is_excluded(path, [pattern], semantics=semantics)

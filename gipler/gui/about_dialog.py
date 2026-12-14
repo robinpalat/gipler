@@ -7,7 +7,7 @@ import tomllib
 from importlib import metadata
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QCoreApplication, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -99,7 +99,9 @@ class AboutDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         info = project_info()
-        self.setWindowTitle("Acerca de Gipler")
+        self.setWindowTitle(
+            QCoreApplication.translate("Gipler.Settings", "Acerca de Gipler")
+        )
         apply_window_icon(self)
         self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
@@ -132,7 +134,11 @@ class AboutDialog(QDialog):
         titles.addWidget(name)
         version = info.get("version")
         if version:
-            version_label = QLabel(f"Versión {version}")
+            version_label = QLabel(
+                QCoreApplication.translate(
+                    "Gipler.Settings", "Versión %1"
+                ).replace("%1", version)
+            )
             version_label.setObjectName("aboutVersion")
             titles.addWidget(version_label)
         heading.addLayout(titles)
@@ -148,14 +154,27 @@ class AboutDialog(QDialog):
 
         license_text = info.get("license")
         if license_text:
-            license_label = QLabel(f"Licencia: {license_text}")
+            license_label = QLabel(
+                QCoreApplication.translate(
+                    "Gipler.Settings", "Licencia: %1"
+                ).replace("%1", license_text)
+            )
             license_label.setObjectName("aboutLicense")
             license_label.setWordWrap(True)
             layout.addWidget(license_label)
 
         links = QHBoxLayout()
         links.setSpacing(8)
-        for key, text in (("website", "Sitio web"), ("docs", "Documentación")):
+        for key, text in (
+            (
+                "website",
+                QCoreApplication.translate("Gipler.Settings", "Sitio web"),
+            ),
+            (
+                "docs",
+                QCoreApplication.translate("Gipler.Settings", "Documentación"),
+            ),
+        ):
             target = info.get(key)
             if not target:
                 continue
@@ -166,7 +185,9 @@ class AboutDialog(QDialog):
             )
             links.addWidget(button)
         links.addStretch(1)
-        close_button = QPushButton("Cerrar")
+        close_button = QPushButton(
+            QCoreApplication.translate("Gipler.Settings", "Cerrar")
+        )
         close_button.clicked.connect(self.accept)
         links.addWidget(close_button)
         layout.addLayout(links)

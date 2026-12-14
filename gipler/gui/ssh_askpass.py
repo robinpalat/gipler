@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -19,17 +19,24 @@ from PySide6.QtWidgets import (
 )
 
 
+def _git_text(source: str) -> str:
+    return QCoreApplication.translate("Gipler.Git", source)
+
+
 def _application() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([sys.argv[0]])
     app.setApplicationName("Gipler")
+    from gipler.i18n import install_i18n
+
+    install_i18n(app)
     return app
 
 
 def _confirmation(prompt: str) -> bool:
     box = QMessageBox()
-    box.setWindowTitle("Gipler · Autenticación SSH")
+    box.setWindowTitle(_git_text("Gipler · Autenticación SSH"))
     box.setIcon(QMessageBox.Icon.Question)
     box.setText(prompt)
     box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
@@ -40,7 +47,7 @@ def _confirmation(prompt: str) -> bool:
 
 def _passphrase(prompt: str) -> tuple[str, bool]:
     dialog = QInputDialog()
-    dialog.setWindowTitle("Gipler · Autenticación SSH")
+    dialog.setWindowTitle(_git_text("Gipler · Autenticación SSH"))
     dialog.setLabelText(prompt or "Passphrase de la clave SSH:")
     dialog.setInputMode(QInputDialog.InputMode.TextInput)
     dialog.setTextEchoMode(QLineEdit.EchoMode.Password)

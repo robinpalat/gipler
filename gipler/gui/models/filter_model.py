@@ -11,6 +11,8 @@ import os
 
 from PySide6.QtCore import QModelIndex, QSortFilterProxyModel, Qt
 
+from gipler.classification import row_incidence_codes
+
 
 def visible_file_count(proxy) -> int:
     """Nº de archivos visibles (recorre el árbol proxy)."""
@@ -37,6 +39,7 @@ def visible_file_count(proxy) -> int:
 
 class FilterModel(QSortFilterProxyModel):
     def __init__(self, parent=None):
+        self._applied_criteria = None
         super().__init__(parent)
         self.axis_a: str | None = None
         self.axis_b: str | None = None
@@ -45,6 +48,8 @@ class FilterModel(QSortFilterProxyModel):
         self.owner: str = ""
         self.exclude_identical = False
         self.git_mode = False
+        self.kind_filter: str | None = None
+        self.only_permissions = False
         self.setSortRole(Qt.DisplayRole)
 
     def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
@@ -60,7 +65,25 @@ class FilterModel(QSortFilterProxyModel):
         right_name = (right_node.name.casefold(), right_node.name)
         return left_name < right_name
 
+    def _criteria(self):
+        return (
+            self.sourceModel(),
+            self.git_mode,
+            self.axis_a,
+            self.axis_b,
+            self.only_incidences,
+            self.search,
+            self.owner,
+            self.exclude_identical,
+            self.kind_filter,
+            self.only_permissions,
+        )
+
     def apply(self) -> None:
+        criteria = self._criteria()
+        if criteria == self._applied_criteria:
+            return
+        self._applied_criteria = criteria
         self.invalidateFilter()
 
     def set_criteria(
@@ -71,6 +94,8 @@ class FilterModel(QSortFilterProxyModel):
         search="",
         owner="",
         exclude_identical=False,
+        kind_filter=None,
+        only_permissions=False,
     ) -> None:
         self.axis_a = axis_a or None
         self.axis_b = axis_b or None
@@ -78,6 +103,8 @@ class FilterModel(QSortFilterProxyModel):
         self.search = search or ""
         self.owner = owner or ""
         self.exclude_identical = bool(exclude_identical)
+        self.kind_filter = kind_filter or None
+        self.only_permissions = bool(only_permissions)
         self.apply()
 
     def _row_matches(self, row) -> bool:
@@ -95,7 +122,11 @@ class FilterModel(QSortFilterProxyModel):
                     return False
             elif row.axis_b != self.axis_b:
                 return False
-        if self.only_incidences and not row.incidences:
+        if self.only_incidences and not row_incidence_codes(row):
+            return False
+        if self.only_permissions and not getattr(row, "perm", ""):
+            return False
+        if self.kind_filter and not self._row_matches_kind(row):
             return False
         if self.owner and row.owner != self.owner:
             return False
@@ -104,6 +135,20 @@ class FilterModel(QSortFilterProxyModel):
             if needle not in row.path.casefold() and needle not in os.path.basename(row.path).casefold():
                 return False
         return True
+
+    def _row_matches_kind(self, row) -> bool:
+        kinds: set[str] = set()
+        for meta in (getattr(row, "meta_a", None), getattr(row, "meta_b", None)):
+            if meta is None or not getattr(meta, "exists", False):
+                continue
+            kind = str(getattr(meta, "kind", "") or "").casefold()
+            if kind in ("dir", "directory"):
+                kinds.add("directorios")
+            elif kind in ("symlink", "link"):
+                kinds.add("enlaces")
+            elif kind:
+                kinds.add("archivos")
+        return self.kind_filter in kinds
 
     def _has_matching_descendant(self, parent: QModelIndex) -> bool:
         source = self.sourceModel()
@@ -131,4 +176,8 @@ class FilterModel(QSortFilterProxyModel):
             if not self.exclude_identical:
                 return True  # directorio estructural, como en la vista histórica
             return self._has_matching_descendant(idx)
-        return self._row_matches(node.row)
+        if self._row_matches(node.row):
+            return True
+        # Keep an ancestor directory when one of its descendants matches the
+        # current view/filter, even if the directory itself is IDENTICAL.
+        return bool(node.is_dir and self._has_matching_descendant(idx))

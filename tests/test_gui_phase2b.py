@@ -3,6 +3,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import hashlib
 import tempfile
 import unittest
 
@@ -46,7 +47,7 @@ class ColorTests(unittest.TestCase):
 
     def test_ambiguous_priority(self):
         from gipler.gui.theme import semantic
-        r = _row("a.txt", "identical", "tracked_clean", owner="sin determinar", dest="sin determinar")
+        r = _row("a.txt", "identical", "tracked_clean", owner="", dest="")
         self.assertEqual(color_for_row(r, "oscuro"), semantic("oscuro", "ambiguous"))
         r2 = _row("a.txt", "identical", "tracked_clean", inc=["shared_file"])
         self.assertEqual(color_for_row(r2, "oscuro"), semantic("oscuro", "ambiguous"))
@@ -60,7 +61,15 @@ class Phase4AdjustTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.w, self.patcher = make_profile_window(self.tmp.name, ROWS, sources=SOURCES)
+        snapshot = {
+            "dev": {
+                "new.txt": hashlib.sha256(b"new.txt").hexdigest(),
+            },
+            "repos": {},
+        }
+        self.w, self.patcher = make_profile_window(
+            self.tmp.name, ROWS, sources=SOURCES, snapshot=snapshot
+        )
         self.addCleanup(self.patcher.stop)
         self.addCleanup(self.w.close)
 

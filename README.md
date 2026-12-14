@@ -28,6 +28,48 @@ python -m gipler.cli tui --profile PROFILE_ID
 
 Installable entry points are `gipler`, `gipler-cli`, and `gipler-tui`.
 
+## Install from a built package
+
+Gipler requires Python 3.11 or newer. Build the wheel and sdist from a source
+checkout with the standard `build` tool (used only for building, not at runtime):
+
+```sh
+python -m venv .build-venv
+. .build-venv/bin/activate
+python -m pip install build
+python -m build
+```
+
+Create a clean runtime environment and install the built wheel; do not use
+`--system-site-packages` and do not rely on the development tree:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install gipler-1.0.0-py3-none-any.whl
+```
+
+`pip` installs the declared `PySide6>=6.5` runtime dependency. Launch the
+installed application with:
+
+```sh
+gipler
+# equivalently
+python -m gipler
+```
+
+The CLI and TUI entry points are also installed:
+
+```sh
+gipler-cli --help
+gipler-tui --help
+```
+
+Configuration is stored outside the installation directory under
+`~/.config/Gipler/`. The optional desktop launcher can be installed with
+`gipler-cli desktop`; no native installer is currently provided. The validated
+distribution consists of the Python wheel and source distribution.
+
 ## Profiles and sources
 
 A profile stores its work directory, ordered recognition sources, exclusions,

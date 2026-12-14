@@ -6,15 +6,20 @@ import subprocess
 import tempfile
 import time
 import unittest
+from collections import Counter
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
 from gipler.git_integration import GitOperationResult
 from gipler.gui.main_window import GiplerWindow
+from gipler.gui.models.comparison_tree import ComparisonTreeModel
+from gipler.gui.models.filter_model import FilterModel, visible_file_count
 from gipler.profile import (
     Source,
     capture_source_baseline,
@@ -76,16 +81,24 @@ def _select_commit_paths(window, paths) -> None:
 
 
 def _start_commit(window, message: str) -> None:
-    window._on_commit_requested()
-    window.dest_panel.commit_message_edit.setText(message)
-    window._on_commit_confirmed(message)
+    bar = window.git_bars[window._destination]
+    if not bar._commit_composing:
+        bar._begin_commit()
+    bar.commit_edit.setText(message)
+    bar._confirm_commit()
+
+
+def _stage_selection(window, timeout: float = 8.0) -> bool:
+    bar = window.git_bars[window._destination]
+    window._on_git_stage_requested()
+    return _wait_until(lambda: not bar.controller.busy, timeout)
 
 
 def _wait_commit_finished(window, timeout: float = 8.0) -> bool:
     bar = window.git_bars[window._destination]
     return _wait_until(
         lambda: not bar.controller.busy
-        and not window.dest_panel.commit_message_row.isVisible(),
+        and not bar._refresh_after_operation.isActive(),
         timeout,
     )
 
@@ -195,7 +208,8 @@ class GitViewTests(unittest.TestCase):
         window = GiplerWindow(profile=load_profile(self.profile.id))
         self.addCleanup(window.close)
         window.show()
-        window._on_repo("src_git")
+        window._show_diferencias()
+        window.set_destination("src_git")
         self.assertTrue(
             _wait_until(lambda: "src_git" in window.git_bars)
         )
@@ -264,10 +278,7 @@ class GitViewTests(unittest.TestCase):
             window.filter_bar.rect().right(),
         )
         self.assertFalse(window.search_button.isVisible())
-        self.assertFalse(window.refresh_button.isVisible())
-        self.assertFalse(window.incidences_box.isVisible())
-        self.assertFalse(window.owner_box.isVisible())
-        self.assertTrue(window.axis_b_box.isVisible())
+        self.assertTrue(window.filter_button.isVisible())
         toolbar_labels = [
             label.text()
             for label in window.filter_bar.findChildren(QLabel)
@@ -281,23 +292,32 @@ class GitViewTests(unittest.TestCase):
             ),
             1,
         )
-        self.assertEqual(window.dest_panel.commit_button.text(), "Confirmar selección")
-
+        self.assertTrue(git_bar.stage_button.isVisible())
+        self.assertTrue(git_bar.unstage_button.isVisible())
+        self.assertTrue(git_bar.refresh_button.isVisible())
+        self.assertTrue(window.dest_panel.commit_bar.isVisible())
+        self.assertFalse(git_bar.commit_compose.isVisible())
+        normal_height = git_bar.height()
+        tree_y = window.dest_panel.tree.mapTo(
+            window, window.dest_panel.tree.rect().topLeft()
+        ).y()
         with patch.object(git_bar, "_can_commit", return_value=True):
-            git_bar.begin_commit()
-        self.assertTrue(git_bar.commit_row.isVisible())
-        self.assertFalse(git_bar.commit_button.isVisible())
+            git_bar._begin_commit()
+        APP.processEvents()
+        self.assertTrue(git_bar.commit_compose.isVisible())
+        self.assertTrue(git_bar.commit_edit.isVisible())
+        self.assertEqual(git_bar.height(), normal_height)
         self.assertEqual(
-            git_bar.commit_row.mapTo(
-                window, git_bar.commit_row.rect().center()
+            window.dest_panel.tree.mapTo(
+                window, window.dest_panel.tree.rect().topLeft()
             ).y(),
-            git_bar.fetch_button.mapTo(
-                window, git_bar.fetch_button.rect().center()
-            ).y(),
+            tree_y,
         )
+        self.assertFalse(git_bar.fetch_button.isVisible())
         git_bar.cancel_commit()
-        self.assertFalse(git_bar.commit_row.isVisible())
-        self.assertTrue(git_bar.commit_button.isVisible())
+        APP.processEvents()
+        self.assertFalse(git_bar.commit_compose.isVisible())
+        self.assertTrue(git_bar.fetch_button.isVisible())
 
         window.axis_b_box.setCurrentIndex(
             window.axis_b_box.findData("modified_unstaged")
@@ -306,7 +326,7 @@ class GitViewTests(unittest.TestCase):
         APP.processEvents()
         self.assertTrue(window.sync_toolbar_controls.isVisible())
         self.assertFalse(window.git_bar_stack.isVisible())
-        self.assertEqual(window.axis_b_box.currentData(), "tracked_modified")
+        self.assertEqual(window.axis_b_box.currentData(), "todos")
 
         self._select_git_mode(window)
         self.assertEqual(window.axis_b_box.currentData(), "modified_unstaged")
@@ -341,10 +361,11 @@ class GitViewTests(unittest.TestCase):
                 "Tracked sin cambios",
             ],
         )
-        self.assertTrue(window.axis_b_box.isVisible())
-        self.assertLess(
-            window.axis_a_box.geometry().right(),
-            window.axis_b_box.geometry().left(),
+        self.assertTrue(window.filter_button.isVisible())
+        self.assertTrue(
+            window.axis_a_box.rect().contains(
+                window.filter_button.geometry()
+            )
         )
 
         expected = {
@@ -447,6 +468,127 @@ class GitViewTests(unittest.TestCase):
             semantic(theme, "modified_in_dev").lower(),
         )
 
+    def test_git_refresh_updates_rows_and_preserves_eligible_selection(self):
+        from gipler.gui.theme import load_preference, semantic
+
+        window = self._window()
+        self._select_git_mode(window)
+        self._set_git_filter(window, "todos")
+        model = window.git_tree_model
+        self.assertIsNotNone(model)
+        resets: list[bool] = []
+        model.modelAboutToBeReset.connect(lambda: resets.append(True))
+        before_paths = sorted(node.path for node in model.file_nodes())
+        self.assertEqual(len(before_paths), len(set(before_paths)))
+        clean_index = _index_for_path(window, "clean.txt")
+        self.assertTrue(clean_index.isValid())
+        self.assertIn(
+            "Tracked sin cambios",
+            window.repo_proxy.data(
+                clean_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+        )
+        _select_commit_paths(window, {"modified.txt", "staged.txt"})
+        index_before = subprocess.run(
+            ["git", "-C", self.git_repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+        write(os.path.join(self.git_repo, "clean.txt"), "external change\n")
+        bar = window.git_bars[window._destination]
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and (item := window._git_files.get("clean.txt")) is not None
+                and item.unstaged
+            )
+        )
+        APP.processEvents()
+
+        self.assertIs(window.git_tree_model, model)
+        self.assertEqual(resets, [])
+        self.assertEqual(
+            _selected_commit_paths(window), {"modified.txt", "staged.txt"}
+        )
+        self.assertIn("clean.txt", _eligible_paths(window))
+        self.assertEqual(
+            window.dest_panel.commit_count_label.text(),
+            "Archivos seleccionados: 2",
+        )
+        clean_index = _index_for_path(window, "clean.txt")
+        self.assertTrue(clean_index.isValid())
+        self.assertEqual(
+            window.repo_proxy.data(
+                clean_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Modificado sin preparar",
+        )
+        color = window.repo_proxy.data(clean_index, Qt.ForegroundRole)
+        self.assertEqual(
+            color.name().lower(),
+            semantic(load_preference(), "modified_in_dev").lower(),
+        )
+
+        write(os.path.join(self.git_repo, "fresh.txt"), "fresh\n")
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and (item := window._git_files.get("fresh.txt")) is not None
+                and item.untracked
+            )
+        )
+        APP.processEvents()
+        expected_paths = sorted(before_paths + ["fresh.txt"])
+        self.assertEqual(len(resets), 1)
+        after_add_paths = sorted(node.path for node in model.file_nodes())
+        self.assertEqual(after_add_paths, expected_paths)
+        self.assertEqual(len(after_add_paths), len(set(after_add_paths)))
+        self.assertEqual(
+            _selected_commit_paths(window), {"modified.txt", "staged.txt"}
+        )
+        fresh_index = _index_for_path(window, "fresh.txt")
+        self.assertTrue(fresh_index.isValid())
+        self.assertEqual(
+            window.repo_proxy.data(
+                fresh_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Nuevo sin preparar",
+        )
+
+        window._refresh_git_eligibility()
+        window._refresh_git_eligibility()
+        self.assertEqual(len(resets), 1)
+        after_paths = sorted(node.path for node in model.file_nodes())
+        self.assertEqual(after_paths, expected_paths)
+        self.assertEqual(
+            _selected_commit_paths(window), {"modified.txt", "staged.txt"}
+        )
+        clean_index = _index_for_path(window, "clean.txt")
+        self.assertEqual(
+            window.repo_proxy.data(
+                clean_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Modificado sin preparar",
+        )
+        fresh_index = _index_for_path(window, "fresh.txt")
+        self.assertEqual(
+            window.repo_proxy.data(
+                fresh_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Nuevo sin preparar",
+        )
+        index_after = subprocess.run(
+            ["git", "-C", self.git_repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(index_after, index_before)
+
     def test_header_remains_fixed_when_git_filter_is_empty(self):
         window = self._window()
         self._select_git_mode(window)
@@ -466,7 +608,6 @@ class GitViewTests(unittest.TestCase):
         self.assertFalse(window.git_bar_stack.isVisible())
         self.assertFalse(bar.isVisible())
         self.assertFalse(window.dest_panel.commit_bar.isVisible())
-        self.assertFalse(window.dest_panel.commit_message_row.isVisible())
         for key in (
             "todos",
             "new_in_dev",
@@ -526,7 +667,8 @@ class GitViewTests(unittest.TestCase):
 
     def test_git_bar_hidden_for_non_git_reference(self):
         window = self._window()
-        window._on_repo("src_plain")
+        window._show_diferencias()
+        window.set_destination("src_plain")
         APP.processEvents()
         self.assertFalse(window.git_bar_stack.isVisible())
         self.assertFalse(window.dest_panel.commit_bar.isVisible())
@@ -578,7 +720,14 @@ class GitViewTests(unittest.TestCase):
                 window.axis_b_box.itemText(index)
                 for index in range(window.axis_b_box.count())
             ],
-            ["todos", "tracked_modified", "tracked_clean", "untracked", "ignored"],
+            [
+                "Todos",
+                "Archivos",
+                "Directorios",
+                "Enlaces simbólicos",
+                "Con diferencias de permisos",
+                "Con incidencias",
+            ],
         )
         self._select_git_mode(window)
         self.assertEqual(window.axis_b_box.currentData(), "staged")
@@ -610,16 +759,24 @@ class GitViewTests(unittest.TestCase):
                 window.axis_b_box.itemText(index)
                 for index in range(window.axis_b_box.count())
             ],
-            ["todos", "tracked_modified", "tracked_clean", "untracked", "ignored"],
+            [
+                "Todos",
+                "Archivos",
+                "Directorios",
+                "Enlaces simbólicos",
+                "Con diferencias de permisos",
+                "Con incidencias",
+            ],
         )
 
     def test_reference_without_git_disables_git_mode(self):
         window = self._window()
         self._select_git_mode(window)
         self.assertEqual(window._view_mode, "git")
-        window._on_repo("src_plain")
+        window._show_diferencias()
+        window.set_destination("src_plain")
         APP.processEvents()
-        self.assertEqual(window._view_mode, "todos")
+        self.assertEqual(window._view_mode, "diferencias")
         git_index = window.axis_a_box.findData("git")
         self.assertFalse(window.axis_a_box.model().item(git_index).isEnabled())
         self.assertIs(window.dev_panel.tree.model(), window.proxy)
@@ -628,16 +785,18 @@ class GitViewTests(unittest.TestCase):
     def test_reference_change_resets_git_state(self):
         window = self._window()
         self._select_git_mode(window)
-        window._on_repo("src_plain")
+        window._show_diferencias()
+        window.set_destination("src_plain")
         APP.processEvents()
-        window._on_repo("src_git")
+        window._show_diferencias()
+        window.set_destination("src_git")
         APP.processEvents()
         self.assertTrue(
             window.axis_a_box.model()
             .item(window.axis_a_box.findData("git"))
             .isEnabled()
         )
-        self.assertEqual(window._view_mode, "todos")
+        self.assertEqual(window._view_mode, "diferencias")
         self.assertIs(window.repo_proxy.sourceModel(), window.tree_model)
         self._select_git_mode(window)
         self.assertEqual(window._view_mode, "git")
@@ -645,16 +804,154 @@ class GitViewTests(unittest.TestCase):
 
     def test_main_window_has_no_plus_tab(self):
         window = self._window()
-        labels = [
-            action.defaultWidget().text()
-            for action in window.nav_toolbar.actions()
-            if action.defaultWidget() is not None
-        ]
-        self.assertNotIn("+", labels)
+        self.assertFalse(hasattr(window, "nav_toolbar"))
+        self.assertFalse(window.nav_buttons)
+        self.assertFalse(window.admin_buttons)
+
+    def test_git_refresh_consolidates_updates_and_keeps_filter_in_sync(self):
+        window = self._window()
+        self._select_git_mode(window)
         self.assertEqual(
-            labels,
-            ["Inicio", "Repo Git", "Plano", "Excluidos", "Indeterminados"],
+            window.axis_b_box.currentData(), "unstaged_changes"
         )
+        self.assertNotIn("clean.txt", _visible_repo_paths(window))
+
+        write(os.path.join(self.git_repo, "clean.txt"), "external\n")
+        bar = window.git_bars[window._destination]
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and (item := window._git_files.get("clean.txt")) is not None
+                and item.unstaged
+            )
+        )
+        APP.processEvents()
+        self.assertIn("clean.txt", _visible_repo_paths(window))
+
+        calls = Counter()
+        original_ui = window._update_commit_ui
+        original_counter = window._update_counter
+        original_apply = window.repo_proxy.apply
+
+        def update_ui():
+            calls["ui"] += 1
+            return original_ui()
+
+        def update_counter():
+            calls["counter"] += 1
+            return original_counter()
+
+        def apply():
+            calls["apply"] += 1
+            return original_apply()
+
+        window._update_commit_ui = update_ui
+        window._update_counter = update_counter
+        window.repo_proxy.apply = apply
+
+        window._refresh_git_eligibility()
+
+        self.assertEqual(calls["ui"], 1)
+        self.assertEqual(calls["counter"], 1)
+        self.assertEqual(calls["apply"], 0)
+
+    def test_async_git_files_payload_avoids_sync_refresh(self):
+        window = self._window()
+        with patch(
+            "gipler.git_integration.git_status_files",
+            side_effect=AssertionError("git_status_files síncrono"),
+        ):
+            self._select_git_mode(window)
+            bar = window.git_bars[window._destination]
+            self.assertIsNotNone(bar.files)
+            bar.refresh_status()
+            self.assertTrue(
+                _wait_until(
+                    lambda: not bar.controller.busy
+                    and bar.files is not None
+                    and "modified.txt" in window._git_files
+                )
+            )
+        self.assertEqual(bar.files_error, "")
+        self.assertEqual(
+            {item.path for item in bar.files}, set(window._git_files)
+        )
+
+    def test_git_rename_with_unchanged_counts_refreshes_files(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self._set_git_filter(window, "todos")
+        bar = window.git_bars[window._destination]
+        self.assertIsNotNone(bar.files)
+        status_before = bar.status
+        old = os.path.join(self.git_repo, "untracked.txt")
+        new = os.path.join(self.git_repo, "renamed.txt")
+        os.rename(old, new)
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and "renamed.txt" in window._git_files
+                and "untracked.txt" not in window._git_files
+            )
+        )
+        self.assertEqual(bar.status, status_before)
+        self.assertIn("renamed.txt", _visible_repo_paths(window))
+
+    def test_files_error_clears_previous_git_rows(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(window._git_files)
+        window._on_git_files_ready(window._destination, None, None, "error")
+        self.assertEqual(window._git_files, {})
+        self.assertEqual(window.git_tree_model.file_nodes(), [])
+
+    def test_git_changed_files_expand_nested_ancestors(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self._set_git_filter(window, "todos")
+        write(os.path.join(self.git_repo, "deep/branch/staged.txt"), "new\n")
+        git(self.git_repo, "add", "deep/branch/staged.txt")
+        bar = window.git_bars[window._destination]
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and "deep/branch/staged.txt" in window._git_files
+            )
+        )
+        APP.processEvents()
+        for path in ("deep", "deep/branch"):
+            index = _index_for_path(window, path)
+            self.assertTrue(index.isValid(), path)
+            self.assertTrue(window.dest_panel.tree.isExpanded(index), path)
+
+    def test_git_refresh_preserves_expansion_without_structural_change(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self._set_git_filter(window, "todos")
+        gui_index = _index_for_path(window, "gui")
+        self.assertTrue(gui_index.isValid())
+        window.dest_panel.tree.expand(gui_index)
+        APP.processEvents()
+        self.assertTrue(window.dest_panel.tree.isExpanded(gui_index))
+
+        write(os.path.join(self.git_repo, "addons/other.sh"), "changed\n")
+        bar = window.git_bars[window._destination]
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and (
+                    item := window._git_files.get("addons/other.sh")
+                ) is not None
+                and item.unstaged
+            )
+        )
+        APP.processEvents()
+        gui_index = _index_for_path(window, "gui")
+        self.assertTrue(window.dest_panel.tree.isExpanded(gui_index))
 
 
 if __name__ == "__main__":
@@ -735,7 +1032,8 @@ class GitCommitViewTests(unittest.TestCase):
         window = GiplerWindow(profile=load_profile(self.profile.id))
         self.addCleanup(window.close)
         window.show()
-        window._on_repo("src_git")
+        window._show_diferencias()
+        window.set_destination("src_git")
         self.assertTrue(
             _wait_until(lambda: "src_git" in window.git_bars)
         )
@@ -759,6 +1057,7 @@ class GitCommitViewTests(unittest.TestCase):
             _eligible_paths(window),
             {
                 "modified.txt",
+                "staged.txt",
                 "both.txt",
                 "gui/play.sh",
                 "practice/term_practice.sh",
@@ -766,7 +1065,9 @@ class GitCommitViewTests(unittest.TestCase):
             },
         )
         self.assertEqual(_selected_commit_paths(window), set())
-        self.assertFalse(window.dest_panel.commit_button.isEnabled())
+        bar = window.git_bars[window._destination]
+        self.assertFalse(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
         self.assertTrue(window.dest_panel.select_all_commit.isEnabled())
         self.assertEqual(
             window.dest_panel.select_all_commit.checkState(),
@@ -775,10 +1076,11 @@ class GitCommitViewTests(unittest.TestCase):
 
         _select_commit_paths(window, {"modified.txt"})
         self.assertEqual(_selected_commit_paths(window), {"modified.txt"})
-        self.assertTrue(window.dest_panel.commit_button.isEnabled())
+        self.assertTrue(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
         self.assertEqual(
             window.dest_panel.commit_count_label.text(),
-            "1 archivos seleccionados",
+            "Archivos seleccionados: 1",
         )
         self.assertEqual(
             window.dest_panel.select_all_commit.checkState(),
@@ -813,7 +1115,8 @@ class GitCommitViewTests(unittest.TestCase):
 
         window._on_select_all_commit_changed(0)
         self.assertEqual(_selected_commit_paths(window), set())
-        self.assertFalse(window.dest_panel.commit_button.isEnabled())
+        self.assertFalse(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
         self.assertEqual(
             window.dest_panel.select_all_commit.checkState(),
             Qt.CheckState.Unchecked,
@@ -823,7 +1126,9 @@ class GitCommitViewTests(unittest.TestCase):
         window = self._window()
         self._select_git_mode(window)
         eligible = _eligible_paths(window)
-        for path in ("staged.txt", "clean.txt", "ignored.txt", "conflict.txt"):
+        self.assertIn("staged.txt", eligible)
+        self.assertIn("both.txt", eligible)
+        for path in ("clean.txt", "ignored.txt", "conflict.txt"):
             self.assertNotIn(path, eligible)
 
     def test_commit_selection_no_eligible_files(self):
@@ -834,41 +1139,76 @@ class GitCommitViewTests(unittest.TestCase):
         window._update_commit_ui()
         self.assertEqual(window._visible_eligible_paths(), set())
         self.assertFalse(window.dest_panel.select_all_commit.isEnabled())
-        self.assertFalse(window.dest_panel.commit_button.isEnabled())
+        bar = window.git_bars[window._destination]
+        self.assertFalse(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
 
-    def test_commit_modified_file_only_leaves_other_staged_changes(self):
+    def test_commit_uses_entire_staged_index(self):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt"})
-        window._on_commit_requested()
-        self.assertTrue(window.dest_panel.commit_message_row.isVisible())
-        self.assertIn(
-            "preparados fuera de la selección",
-            window.dest_panel.commit_warning.text(),
-        )
-        self.assertTrue(window.dest_panel.commit_include_staged.isVisible())
-        _start_commit(window, "solo modified")
+        self.assertTrue(_stage_selection(window))
+        _start_commit(window, "indice completo")
         self.assertTrue(_wait_commit_finished(window))
         self.assertTrue(window._git_files["modified.txt"].tracked_clean)
-        self.assertTrue(window._git_files["staged.txt"].staged)
+        self.assertTrue(window._git_files["staged.txt"].tracked_clean)
         self.assertEqual(_selected_commit_paths(window), set())
-        self.assertFalse(window.dest_panel.commit_message_row.isVisible())
+        bar = window.git_bars[window._destination]
+        self.assertFalse(bar.commit_compose.isVisible())
 
-    def test_commit_include_staged_outside_selection(self):
+    def test_commit_includes_staged_outside_selection(self):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt"})
-        window._on_commit_requested()
-        window.dest_panel.commit_include_staged.setChecked(True)
+        self.assertTrue(_stage_selection(window))
         _start_commit(window, "incluir preparados")
         self.assertTrue(_wait_commit_finished(window))
         self.assertTrue(window._git_files["modified.txt"].tracked_clean)
         self.assertTrue(window._git_files["staged.txt"].tracked_clean)
 
+    def test_commit_composition_escape_cancels_without_changing_index(self):
+        window = self._window()
+        self._select_git_mode(window)
+        bar = window.git_bars[window._destination]
+        staged_before = subprocess.run(
+            ["git", "-C", self.git_repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        bar._begin_commit()
+        bar.commit_edit.setText("mensaje que no debe confirmarse")
+        QTest.keyClick(bar.commit_edit, Qt.Key.Key_Escape)
+        self.assertFalse(bar.commit_compose.isVisible())
+        self.assertEqual(bar.commit_edit.text(), "")
+        self.assertTrue(bar.fetch_button.isVisible())
+        staged_after = subprocess.run(
+            ["git", "-C", self.git_repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(staged_before, staged_after)
+
+    def test_unstage_selected_file_keeps_worktree_changes(self):
+        window = self._window()
+        self._select_git_mode(window)
+        _select_commit_paths(window, {"staged.txt"})
+        bar = window.git_bars[window._destination]
+        self.assertTrue(bar.unstage_button.isEnabled())
+        window._on_git_unstage_requested()
+        self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+        item = window._git_files["staged.txt"]
+        self.assertFalse(item.staged)
+        self.assertTrue(item.unstaged)
+        with open(os.path.join(self.git_repo, "staged.txt"), encoding="utf-8") as file:
+            self.assertEqual(file.read(), "staged\n")
+
     def test_commit_untracked_and_modified_together(self):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt", "untracked.txt"})
+        self.assertTrue(_stage_selection(window))
         _start_commit(window, "mod y untracked")
         self.assertTrue(_wait_commit_finished(window))
         self.assertTrue(window._git_files["modified.txt"].tracked_clean)
@@ -878,11 +1218,7 @@ class GitCommitViewTests(unittest.TestCase):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"both.txt"})
-        window._on_commit_requested()
-        self.assertIn(
-            "contenido completo",
-            window.dest_panel.commit_warning.text(),
-        )
+        self.assertTrue(_stage_selection(window))
         _start_commit(window, "contenido completo")
         self.assertTrue(_wait_commit_finished(window))
         self.assertTrue(window._git_files["both.txt"].tracked_clean)
@@ -891,13 +1227,19 @@ class GitCommitViewTests(unittest.TestCase):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt"})
-        window._on_commit_requested()
-        window._on_commit_confirmed("")
-        self.assertTrue(window.dest_panel.commit_error.isVisible())
+        bar = window.git_bars[window._destination]
+        bar._begin_commit()
+        bar.commit_edit.setText("")
+        bar._confirm_commit()
         self.assertIn(
             "no puede estar vacío",
-            window.dest_panel.commit_error.text(),
+            bar.commit_edit.toolTip(),
         )
+        self.assertIn(
+            "C0504D",
+            bar.commit_edit.styleSheet(),
+        )
+        self.assertTrue(bar.commit_compose.isVisible())
         self.assertEqual(
             _selected_commit_paths(window), {"modified.txt"}
         )
@@ -906,25 +1248,21 @@ class GitCommitViewTests(unittest.TestCase):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt"})
-        window._on_commit_requested()
-        window.dest_panel.commit_message_edit.setText("mensaje conservado")
-        window._on_git_commit_finished(
+        bar = window.git_bars[window._destination]
+        bar._begin_commit()
+        bar.commit_edit.setText("mensaje conservado")
+        bar._on_operation_finished(
             GitOperationResult(
-                kind="commit_selected",
+                kind="commit",
                 repository=self.git_repo,
                 ok=False,
                 message="Error simulado",
             )
         )
-        self.assertEqual(
-            window.dest_panel.commit_message_edit.text(),
-            "mensaje conservado",
-        )
-        self.assertTrue(window.dest_panel.commit_error.isVisible())
-        self.assertIn(
-            "Error simulado",
-            window.dest_panel.commit_error.text(),
-        )
+        self.assertEqual(bar.commit_edit.text(), "mensaje conservado")
+        self.assertIn("Error simulado", bar.commit_edit.toolTip())
+        self.assertIn("C0504D", bar.commit_edit.styleSheet())
+        self.assertTrue(bar.commit_compose.isVisible())
 
     def test_commit_selection_is_independent_of_sync_selection(self):
         window = self._window()
@@ -933,12 +1271,274 @@ class GitCommitViewTests(unittest.TestCase):
         self.assertEqual(window.selection_ctrl.keys, set())
         self.assertEqual(window.tree_model.checked_keys, set())
 
+    def test_git_refresh_shows_conflict_and_keeps_eligible_selection(self):
+        from gipler.gui.theme import load_preference, semantic
+
+        window = self._window()
+        self._select_git_mode(window)
+        self._set_git_filter(window, "todos")
+        model = window.git_tree_model
+        repo = self.git_repo
+        commit_all(repo, "local base")
+        main = subprocess.run(
+            ["git", "-C", repo, "symbolic-ref", "--short", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        git(repo, "checkout", "-qb", "feature")
+        write(os.path.join(repo, "modified.txt"), "feature change\n")
+        commit_all(repo, "feature change")
+        git(repo, "checkout", "-q", main)
+        write(os.path.join(repo, "modified.txt"), "main change\n")
+        commit_all(repo, "main change")
+        write(os.path.join(repo, "keep.txt"), "keep me\n")
+
+        bar = window.git_bars[window._destination]
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and (item := window._git_files.get("keep.txt")) is not None
+                and item.untracked
+            )
+        )
+        window.git_tree_model.add_commit_paths(
+            {"modified.txt", "keep.txt"}
+        )
+        merge = subprocess.run(
+            ["git", "-C", repo, "merge", "feature"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(merge.returncode, 0)
+        index_before = subprocess.run(
+            ["git", "-C", repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+        bar.refresh_status()
+        self.assertTrue(
+            _wait_until(
+                lambda: not bar.controller.busy
+                and bar.status is not None
+                and bar.status.unmerged == 1
+                and (item := window._git_files.get("modified.txt")) is not None
+                and item.conflict
+            )
+        )
+        APP.processEvents()
+
+        self.assertIs(window.git_tree_model, model)
+        self.assertNotIn(
+            "modified.txt", window.git_tree_model.commit_selected
+        )
+        self.assertIn("keep.txt", window.git_tree_model.commit_selected)
+        self.assertNotIn("modified.txt", _eligible_paths(window))
+        self.assertIn("keep.txt", _eligible_paths(window))
+        conflict_index = _index_for_path(window, "modified.txt")
+        self.assertTrue(conflict_index.isValid())
+        self.assertEqual(
+            window.repo_proxy.data(
+                conflict_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Conflicto",
+        )
+        conflict_color = window.repo_proxy.data(
+            conflict_index, Qt.ForegroundRole
+        )
+        self.assertEqual(
+            conflict_color.name().lower(),
+            semantic(load_preference(), "ambiguous").lower(),
+        )
+        self.assertFalse(bar.commit_button.isEnabled())
+        self.assertFalse(bar.stage_button.isEnabled())
+        self.assertFalse(bar.unstage_button.isEnabled())
+        self.assertIn("conflictos", bar.commit_button.toolTip())
+        self.assertEqual(
+            window.dest_panel.commit_count_label.text(),
+            "Archivos seleccionados: 1",
+        )
+        paths = [node.path for node in model.file_nodes()]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual(len(paths), len(window._git_files))
+
+        window._refresh_git_eligibility()
+        self.assertIs(window.git_tree_model, model)
+        self.assertIn("keep.txt", window.git_tree_model.commit_selected)
+        conflict_index = _index_for_path(window, "modified.txt")
+        self.assertEqual(
+            window.repo_proxy.data(
+                conflict_index.siblingAtColumn(1), Qt.DisplayRole
+            ),
+            "Conflicto",
+        )
+        index_after = subprocess.run(
+            ["git", "-C", repo, "diff", "--cached", "--name-only", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(index_after, index_before)
+
     def test_commit_does_not_push_automatically(self):
         window = self._window()
         self._select_git_mode(window)
         _select_commit_paths(window, {"modified.txt"})
+        self.assertTrue(_stage_selection(window))
         _start_commit(window, "sin push")
         self.assertTrue(_wait_commit_finished(window))
         bar = window.git_bars[window._destination]
         self.assertFalse(bar.controller.busy)
         self.assertNotEqual(bar.controller._purpose, "push")
+
+
+def _optimization_row(path: str, statuses=()):
+    return SimpleNamespace(
+        path=path,
+        destination="src",
+        axis_a="identical",
+        axis_b="Sin cambios",
+        incidences=[],
+        owner="git",
+        git_statuses=frozenset(statuses),
+        git_change="",
+        git_stage="",
+    )
+
+
+def _changed_paths(model, changes):
+    def record(top, bottom, _roles):
+        changes.append(
+            (top.internalPointer().path, bottom.internalPointer().path)
+        )
+
+    model.dataChanged.connect(record)
+
+
+class GitModelOptimizationTests(unittest.TestCase):
+    def test_eligibility_notifies_only_changed_paths_and_prunes_selection(self):
+        rows = [
+            _optimization_row("d/a.txt", {"modified_unstaged"}),
+            _optimization_row("d/b.txt", {"modified_unstaged"}),
+            _optimization_row("d/c.txt", {"untracked"}),
+            _optimization_row("e/f.txt", {"modified_unstaged"}),
+        ]
+        model = ComparisonTreeModel(rows, "src")
+        model.commit_mode = True
+        model.commit_eligible = {"d/a.txt", "d/b.txt", "d/c.txt"}
+        model.commit_selected = {"d/a.txt", "d/b.txt"}
+        changes = []
+        selections = []
+        _changed_paths(model, changes)
+        model.commit_selection_changed.connect(
+            lambda paths: selections.append(set(paths))
+        )
+
+        model.set_commit_eligible(
+            {"d/b.txt", "d/c.txt", "e/f.txt"}
+        )
+
+        self.assertEqual(
+            {path for pair in changes for path in pair},
+            {"d/a.txt", "e/f.txt"},
+        )
+        self.assertEqual(model.commit_selected, {"d/b.txt"})
+        self.assertEqual(selections, [{"d/b.txt"}])
+
+    def test_eligibility_groups_contiguous_siblings(self):
+        rows = [
+            _optimization_row("d/a.txt"),
+            _optimization_row("d/b.txt"),
+            _optimization_row("e/c.txt"),
+        ]
+        model = ComparisonTreeModel(rows, "src")
+        model.commit_mode = True
+        changes = []
+        _changed_paths(model, changes)
+
+        model.set_commit_eligible({"d/a.txt", "d/b.txt"})
+
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0], ("d/a.txt", "d/b.txt"))
+
+    def test_add_and_remove_only_notify_affected_paths(self):
+        rows = [
+            _optimization_row("d/a.txt", {"modified_unstaged"}),
+            _optimization_row("d/b.txt", {"modified_unstaged"}),
+            _optimization_row("d/c.txt", {"modified_unstaged"}),
+        ]
+        model = ComparisonTreeModel(rows, "src")
+        model.commit_mode = True
+        model.commit_eligible = {"d/a.txt", "d/b.txt", "d/c.txt"}
+        changes = []
+        selections = []
+        _changed_paths(model, changes)
+        model.commit_selection_changed.connect(
+            lambda paths: selections.append(set(paths))
+        )
+
+        model.add_commit_paths({"d/a.txt", "d/b.txt"})
+        self.assertEqual(changes, [("d/a.txt", "d/b.txt")])
+        self.assertEqual(model.commit_selected, {"d/a.txt", "d/b.txt"})
+        self.assertEqual(selections[-1], {"d/a.txt", "d/b.txt"})
+
+        changes.clear()
+        model.remove_commit_paths({"d/a.txt"})
+        self.assertEqual(changes, [("d/a.txt", "d/a.txt")])
+        self.assertEqual(model.commit_selected, {"d/b.txt"})
+        self.assertEqual(selections[-1], {"d/b.txt"})
+
+        changes.clear()
+        selections.clear()
+        model.add_commit_paths({"d/b.txt"})
+        model.remove_commit_paths({"d/c.txt"})
+        self.assertEqual(changes, [])
+        self.assertEqual(selections, [])
+
+    def test_clear_empty_selection_does_not_notify(self):
+        model = ComparisonTreeModel(
+            [_optimization_row("d/a.txt")], "src"
+        )
+        model.commit_mode = True
+        model.commit_eligible = {"d/a.txt"}
+        changes = []
+        selections = []
+        _changed_paths(model, changes)
+        model.commit_selection_changed.connect(selections.append)
+
+        model.clear_commit_selection()
+
+        self.assertEqual(changes, [])
+        self.assertEqual(selections, [])
+
+    def test_filter_apply_is_noop_when_criteria_do_not_change(self):
+        class CountingFilter(FilterModel):
+            def __init__(self):
+                self.invalidations = 0
+                super().__init__()
+
+            def invalidateFilter(self):
+                self.invalidations += 1
+                return super().invalidateFilter()
+
+        rows = [
+            _optimization_row("a.txt", {"modified_unstaged"}),
+            _optimization_row("b.txt"),
+        ]
+        model = ComparisonTreeModel(rows, "src")
+        proxy = CountingFilter()
+        proxy.git_mode = True
+        proxy.setSourceModel(model)
+        proxy.set_criteria(axis_b="unstaged_changes")
+        self.assertEqual(proxy.invalidations, 1)
+        self.assertEqual(visible_file_count(proxy), 1)
+
+        proxy.set_criteria(axis_b="unstaged_changes")
+        proxy.apply()
+        self.assertEqual(proxy.invalidations, 1)
+
+        proxy.set_criteria(axis_b="unstaged_changes", search="a")
+        self.assertEqual(proxy.invalidations, 2)

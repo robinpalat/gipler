@@ -32,6 +32,14 @@ STATUS_BLOCKED = "bloqueada"
 STATUS_NO_APPLICABLE = "no_aplica"
 STATUS_REQUIRES_ASSIGNMENT = "requiere_asignacion"
 
+
+def _copy_text(source: str) -> str:
+    try:
+        from PySide6.QtCore import QCoreApplication
+    except ImportError:
+        return source
+    return QCoreApplication.translate("Gipler.Copy", source)
+
 _MESSAGES = {
     "shared_file": "Archivo compartido: asigne una referencia antes de copiar",
     "ambiguous": "Pertenencia ambigua o contradictoria",
@@ -76,21 +84,35 @@ class CopyDecision:
 
 def describe_blocker(code: str) -> str:
     if code in _MESSAGES:
-        return _MESSAGES[code]
+        return _copy_text(_MESSAGES[code])
     if code.startswith("incidencias_bloqueantes:"):
         names = code.partition(":")[2]
-        return "Incidencias bloqueantes: " + ", ".join(
-            _MESSAGES.get(name, name) for name in names.split(",") if name
+        return _copy_text("Incidencias bloqueantes: %1").replace(
+            "%1",
+            ", ".join(
+                _copy_text(_MESSAGES.get(name, name))
+                for name in names.split(",")
+                if name
+            ),
         )
     if code.startswith("pertenencia_con_incidencias:"):
         names = code.partition(":")[2]
-        return "Pertenencia con incidencias: " + ", ".join(
-            _MESSAGES.get(name, name) for name in names.split(",") if name
+        return _copy_text("Pertenencia con incidencias: %1").replace(
+            "%1",
+            ", ".join(
+                _copy_text(_MESSAGES.get(name, name))
+                for name in names.split(",")
+                if name
+            ),
         )
     if code.startswith("eje_a_no_copiable:"):
-        return "Estado de origen no copiable: " + code.partition(":")[2]
+        return _copy_text("Estado de origen no copiable: %1").replace(
+            "%1", code.partition(":")[2]
+        )
     if code.startswith("comparacion_no_copiable:"):
-        return "Comparación no copiable: " + code.partition(":")[2]
+        return _copy_text("Comparación no copiable: %1").replace(
+            "%1", code.partition(":")[2]
+        )
     return code
 
 
@@ -239,7 +261,7 @@ def reverse_row_blockers(row) -> tuple[str, ...]:
         return ("missing_in_reference",)
     if row.axis_a not in ("modified_in_dev", "missing_in_dev"):
         blockers.append(f"comparacion_no_copiable:{row.axis_a}")
-    if not row.owner or row.owner == "sin determinar":
+    if not row.owner:
         blockers.append("sin_destino_o_propiedad")
     bad = BLOCKING_INCIDENCES & set(row.incidences)
     if bad:
@@ -257,7 +279,7 @@ def static_row_blockers(row) -> tuple[str, ...]:
         return ("missing_in_dev",)
     if row.axis_a not in COPYABLE_AXIS_A:
         blockers.append(f"eje_a_no_copiable:{row.axis_a}")
-    if not row.owner or row.owner == "sin determinar":
+    if not row.owner:
         blockers.append("sin_destino_o_propiedad")
     bad = BLOCKING_INCIDENCES & set(row.incidences)
     if bad:

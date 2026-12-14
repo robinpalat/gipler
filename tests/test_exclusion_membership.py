@@ -27,6 +27,20 @@ def by_path(entries):
     return {entry.path: entry for entry in entries}
 
 
+def _tree_entries(tree):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+    iterator = QTreeWidgetItemIterator(tree)
+    entries = []
+    while iterator.value() is not None:
+        entry = iterator.value().data(0, Qt.UserRole)
+        if entry is not None:
+            entries.append(entry)
+        iterator += 1
+    return entries
+
+
 def operational_paths(analysis):
     return {
         row.path
@@ -307,7 +321,6 @@ class ExclusionMembershipTests(unittest.TestCase):
         )
 
     def test_gui_admin_page_and_restore_use_domain_membership(self):
-        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
 
         from gipler.gui.main_window import GiplerWindow
@@ -325,8 +338,7 @@ class ExclusionMembershipTests(unittest.TestCase):
             self.assertNotIn("shared.txt", {row.path for row in window.rows})
             page = window._profile_admin_pages["excluidos"]
             entries = {
-                page.list.item(index).data(Qt.UserRole).path: page.list.item(index).data(Qt.UserRole)
-                for index in range(page.list.count())
+                entry.path: entry for entry in _tree_entries(page.list)
             }
             self.assertIn("shared.txt", entries)
             window._restore_profile_exclusion(entries["shared.txt"])
@@ -343,7 +355,6 @@ class ExclusionMembershipTests(unittest.TestCase):
     def test_gui_restore_inherited_never_deletes_directory_rule_silently(self):
         from unittest.mock import patch
 
-        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication, QMessageBox
 
         from gipler.gui.main_window import GiplerWindow
@@ -356,9 +367,8 @@ class ExclusionMembershipTests(unittest.TestCase):
             self.assertIn("dir/", window.profile.exclusions)
             page = window._profile_admin_pages["excluidos"]
             entry = next(
-                page.list.item(index).data(Qt.UserRole)
-                for index in range(page.list.count())
-                if page.list.item(index).data(Qt.UserRole).path == "dir/child.txt"
+                entry for entry in _tree_entries(page.list)
+                if entry.path == "dir/child.txt"
             )
             with patch(
                 "PySide6.QtWidgets.QMessageBox.question",

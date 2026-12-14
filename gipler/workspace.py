@@ -5,7 +5,7 @@ import os
 import stat
 from dataclasses import dataclass
 
-from .ignore import is_excluded
+from .ignore import DEFAULT_SEMANTICS, is_excluded, validate_patterns
 
 
 @dataclass(frozen=True)
@@ -34,16 +34,26 @@ class WorkspaceInventory:
     excluded: tuple[WorkspaceEntry, ...]
 
 
-def scan_workspace(work_dir: str, exclusion_patterns: list[str] | None = None) -> WorkspaceInventory:
+def scan_workspace(
+    work_dir: str,
+    exclusion_patterns: list[str] | None = None,
+    *,
+    semantics: int = DEFAULT_SEMANTICS,
+) -> WorkspaceInventory:
     """List physical files and directories without following symlinks."""
     root = os.path.abspath(os.path.expanduser(work_dir))
     if not os.path.isdir(root):
         raise NotADirectoryError(root)
-    patterns = list(exclusion_patterns or ())
+    patterns = (
+        []
+        if exclusion_patterns is None
+        else validate_patterns(exclusion_patterns, semantics=semantics)
+    )
     included: list[WorkspaceEntry] = []
     excluded: list[WorkspaceEntry] = []
 
     for current, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        dirnames[:] = [name for name in dirnames if name != ".git"]
         dirnames.sort(key=str.casefold)
         filenames.sort(key=str.casefold)
         candidates = [(name, True) for name in dirnames]
@@ -64,7 +74,7 @@ def scan_workspace(work_dir: str, exclusion_patterns: list[str] | None = None) -
                 kind = "file"
                 target = ""
 
-            rule = _exclusion_rule(relative, patterns)
+            rule = _exclusion_rule(relative, patterns, semantics=semantics)
             entry = WorkspaceEntry(
                 path=relative,
                 kind=kind,
@@ -87,16 +97,36 @@ def scan_workspace(work_dir: str, exclusion_patterns: list[str] | None = None) -
     )
 
 
-def _exclusion_rule(path: str, patterns: list[str]) -> str | None:
-    matching = [pattern for pattern in patterns if is_excluded(path, [pattern])]
+def _exclusion_rule(
+    path: str,
+    patterns: list[str],
+    *,
+    semantics: int = DEFAULT_SEMANTICS,
+) -> str | None:
+    matching = [
+        pattern
+        for pattern in patterns
+        if is_excluded(path, [pattern], semantics=semantics)
+    ]
     if not matching:
         return None
-    direct = [pattern for pattern in matching if _matches_directly(path, pattern)]
+    direct = [
+        pattern
+        for pattern in matching
+        if _matches_directly(path, pattern, semantics=semantics)
+    ]
     return sorted(direct or matching, key=lambda pattern: (len(pattern), pattern))[0]
 
 
-def _matches_directly(path: str, pattern: str) -> bool:
+def _matches_directly(
+    path: str,
+    pattern: str,
+    *,
+    semantics: int = DEFAULT_SEMANTICS,
+) -> bool:
     normalized = pattern.rstrip("/")
     if path == normalized:
         return True
-    return "/" not in normalized and path.rsplit("/", 1)[-1] == normalized
+    if "/" not in normalized:
+        return path.rsplit("/", 1)[-1] == normalized
+    return False

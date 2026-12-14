@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 
 from PySide6.QtWidgets import QApplication
 
@@ -82,6 +83,35 @@ class Phase5Tests(unittest.TestCase):
         w.is_executing = True
         w.authorize_and_execute([])
         self.assertTrue(w.is_executing)
+
+    def test_unconfirmed_durability_is_counted_as_copied(self):
+        messages: list[str] = []
+
+        class Status:
+            def showMessage(self, message):
+                messages.append(message)
+
+        fake = SimpleNamespace(
+            is_executing=True,
+            status=Status(),
+            results=None,
+        )
+        fake._set_actions_enabled = lambda _enabled: None
+        fake.reanalyze = lambda: None
+        GiplerWindow._on_copy_finished(
+            fake,
+            [
+                {
+                    "path": "new.txt",
+                    "status": "copiada",
+                    "durability": "unconfirmed",
+                    "detail": "archivo publicado; fsync del directorio falló",
+                }
+            ],
+        )
+        self.assertIn("1/1 copiadas", messages[0])
+        self.assertIn("durabilidad no confirmada", messages[0])
+        self.assertEqual(fake.results[0]["status"], "copiada")
 
     def test_close_blocked_during_execution(self):
         w = self._window()

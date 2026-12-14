@@ -42,9 +42,17 @@ SVG_ICONS: dict[str, str] = {
 <g {_STROKE}>
 <path d="m4.5 12.5 5 5 10-11"/>
 </g></svg>''',
+    "check-circle-2": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<circle cx="12" cy="12" r="9.5"/><path d="m8 12.4 2.6 2.6 5.6-6"/>
+</g></svg>''',
     "cancel": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <g {_STROKE}>
 <path d="M6 6l12 12"/><path d="M18 6 6 18"/>
+</g></svg>''',
+    "house": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M4 10.5 12 4l8 6.5V20h-5.5v-6h-5v6H4Z"/>
 </g></svg>''',
     "folder": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <g {_STROKE}>
@@ -62,6 +70,14 @@ SVG_ICONS: dict[str, str] = {
 <g {_STROKE}>
 <path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>
 </g></svg>''',
+    "stage": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M5 20h14"/>
+</g></svg>''',
+    "unstage": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M12 20V10"/><path d="m8 14 4-4 4 4"/><path d="M5 4h14"/>
+</g></svg>''',
     "workspace": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <g {_STROKE}>
 <rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/><path d="M9 10h11.5"/>
@@ -69,6 +85,27 @@ SVG_ICONS: dict[str, str] = {
     "settings": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <g {_STROKE}>
 <path d="M4 6h16"/><circle cx="9" cy="6" r="2"/><path d="M4 12h16"/><circle cx="15" cy="12" r="2"/><path d="M4 18h16"/><circle cx="11" cy="18" r="2"/>
+</g></svg>''',
+    "tag": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M3.5 3.5h7.2l9.8 9.8-7.2 7.2-9.8-9.8Z"/><circle cx="8" cy="8" r="1.4"/>
+</g></svg>''',
+    "file-text": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M6 3.5h7l5 5v12H6Z"/><path d="M13 3.5v5h5"/><path d="M9 13h6"/><path d="M9 16.5h6"/>
+</g></svg>''',
+    "copy": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<rect x="8" y="8" width="11" height="12" rx="1.5"/><path d="M5 16H4.5A1.5 1.5 0 0 1 3 14.5v-10A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>
+</g></svg>''',
+    "snapshot": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M4 8.5h3l1.5-2h7L17 8.5h3A1.5 1.5 0 0 1 21.5 10v8A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18v-8A1.5 1.5 0 0 1 4 8.5Z"/>
+<circle cx="12" cy="14" r="3.2"/>
+</g></svg>''',
+    "filter": f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g {_STROKE}>
+<path d="M4 5h16l-6.2 7.2V19l-3.6-2v-4.8Z"/>
 </g></svg>''',
 }
 

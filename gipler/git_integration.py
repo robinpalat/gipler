@@ -10,11 +10,25 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Mapping
+
+from PySide6.QtCore import QCoreApplication
+
+from gipler.git_contracts import (
+    GitDiagnostic,
+    GitFailure,
+    GitObservationResult,
+    GitSeverity,
+)
 
 DEFAULT_TIMEOUT = 120
 STATUS_TIMEOUT = 30
 DETECT_TIMEOUT = 15
+
+
+def _git_text(source: str, n: int = -1) -> str:
+    return QCoreApplication.translate("Gipler.Git", source, None, n)
 
 
 class GitError(RuntimeError):
@@ -28,12 +42,16 @@ class GitError(RuntimeError):
         stdout: str = "",
         stderr: str = "",
         returncode: int | None = None,
+        code: str = "",
+        diagnostic: GitDiagnostic | None = None,
     ):
         super().__init__(message)
         self.command = command
         self.stdout = stdout
         self.stderr = stderr
         self.returncode = returncode
+        self.code = code
+        self.diagnostic = diagnostic
 
 
 @dataclass(frozen=True)
@@ -85,29 +103,33 @@ class GitStatus:
             return self.branch
         if self.detached and self.oid:
             return f"HEAD {self.oid[:7]}"
-        return "sin rama"
+        return _git_text("sin rama")
 
     @property
     def state_summary(self) -> str:
         parts: list[str] = []
         if self.staged:
-            parts.append(f"{self.staged} preparado{'s' if self.staged != 1 else ''}")
+            parts.append(_git_text("%n preparado", self.staged))
         if self.modified:
-            parts.append(f"{self.modified} modificado{'s' if self.modified != 1 else ''}")
+            parts.append(_git_text("%n modificado", self.modified))
         if self.untracked:
-            parts.append(f"{self.untracked} sin seguimiento")
+            parts.append(
+                _git_text("%1 sin seguimiento").replace(
+                    "%1", str(self.untracked)
+                )
+            )
         if self.unmerged:
-            parts.append(f"{self.unmerged} conflicto{'s' if self.unmerged != 1 else ''}")
+            parts.append(_git_text("%n conflicto", self.unmerged))
         if not parts:
-            parts.append("limpio")
+            parts.append(_git_text("limpio"))
         if self.upstream:
             if self.ahead is not None and self.behind is not None:
                 if self.ahead or self.behind:
                     parts.append(f"↑{self.ahead} ↓{self.behind}")
                 else:
-                    parts.append("al día")
+                    parts.append(_git_text("al día"))
         else:
-            parts.append("sin remoto")
+            parts.append(_git_text("sin remoto"))
         return " · ".join(parts)
 
     @property
@@ -126,6 +148,8 @@ class GitFileStatus:
     ignored: bool = False
     conflict: bool = False
     tracked_clean: bool = False
+    index_status: str = "."
+    worktree_status: str = "."
 
     @property
     def statuses(self) -> frozenset[str]:
@@ -145,22 +169,43 @@ class GitFileStatus:
         return frozenset(out)
 
     @property
-    def status_label(self) -> str:
+    def status_code(self) -> str:
+        """Stable status code independent from the visible label."""
         if self.conflict:
-            return "Conflicto"
+            return "CONFLICT"
         if self.untracked:
-            return "Sin seguimiento"
+            return "UNTRACKED"
         if self.ignored:
-            return "Ignorado"
+            return "IGNORED"
         if self.staged and self.unstaged:
-            return "Preparado y sin preparar"
+            return "STAGED_AND_UNSTAGED"
         if self.staged:
-            return "Preparado"
+            if self.index_status == "A":
+                return "STAGED_ADDED"
+            if self.index_status == "D":
+                return "STAGED_DELETED"
+            if self.index_status in ("R", "C"):
+                return "STAGED_RENAMED"
+            return "STAGED"
         if self.unstaged:
-            return "Modificado sin preparar"
+            if self.worktree_status == "D":
+                return "UNSTAGED_DELETED"
+            return "MODIFIED_UNSTAGED"
         if self.tracked_clean:
-            return "Tracked sin cambios"
+            return "TRACKED_CLEAN"
         return ""
+
+    @property
+    def status_label(self) -> str:
+        from gipler.report import display_axis_b
+
+        return _git_text(display_axis_b(self.status_code))
+
+
+AUTHENTICATION_ERROR_CODES = frozenset({
+    "AUTHENTICATION_FAILED",
+    "SSH_AUTHENTICATION_FAILED",
+})
 
 
 @dataclass(frozen=True)
@@ -173,6 +218,136 @@ class GitOperationResult:
     stderr: str = ""
     returncode: int | None = None
     refresh_comparison: bool = False
+    code: str = ""
+    # New semantic contracts. Legacy fields remain authoritative for existing
+    # consumers until the follow-up migration.
+    diagnostic: GitDiagnostic | None = None
+    severity: GitSeverity | None = None
+    parameters: Mapping[str, object] = field(default_factory=dict)
+    failure: GitFailure | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure is None:
+            return
+        if self.code and self.code != self.failure.code:
+            raise ValueError("code contradicts failure.code")
+        if self.severity is not None and self.severity != self.failure.severity:
+            raise ValueError("severity contradicts failure.severity")
+        if self.diagnostic is not None and self.diagnostic != self.failure.diagnostic:
+            raise ValueError("diagnostic contradicts failure.diagnostic")
+        if not self.code:
+            object.__setattr__(self, "code", self.failure.code)
+        if self.severity is None:
+            object.__setattr__(self, "severity", self.failure.severity)
+        if self.diagnostic is None:
+            object.__setattr__(self, "diagnostic", self.failure.diagnostic)
+        if not self.parameters:
+            object.__setattr__(self, "parameters", dict(self.failure.parameters))
+
+
+def classify_git_failure(
+    kind: str,
+    diagnostic: GitDiagnostic,
+    *,
+    repository: str = "",
+    remote_urls: tuple[str, ...] | None = None,
+    upstream: str | None = None,
+    unmerged: int | None = None,
+) -> GitFailure:
+    """Classify one Git operation failure without depending on UI text.
+
+    Structured context is evaluated first. The legacy textual classifier is
+    used only as evidence for conditions that do not have a structured signal
+    (notably remote authentication and some pull/push outcomes).
+    """
+    parameters = {
+        "operation": kind,
+        "phase": diagnostic.phase,
+        "repository": repository,
+        "unmerged": unmerged,
+        "has_remote": None if remote_urls is None else bool(remote_urls),
+        "has_upstream": None if upstream is None else bool(upstream),
+    }
+    if not diagnostic.started:
+        return GitFailure(
+            code="GIT_EXECUTABLE_MISSING",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if diagnostic.timed_out:
+        return GitFailure(
+            code="GIT_TIMEOUT",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if unmerged is not None and unmerged > 0 and kind in {
+        "stage", "commit", "pull", "discard"
+    }:
+        return GitFailure(
+            code="GIT_CONFLICT",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if kind == "pull" and upstream == "":
+        return GitFailure(
+            code="PULL_NO_UPSTREAM",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if kind == "push" and upstream == "":
+        return GitFailure(
+            code="PUSH_NO_UPSTREAM",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if kind == "stage" and (unmerged is None or unmerged == 0):
+        return GitFailure(
+            code="STAGE_FAILED",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    if kind == "unstage":
+        return GitFailure(
+            code="UNSTAGE_FAILED",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            retryable=None,
+            parameters=parameters,
+        )
+    legacy_code, _legacy_message = friendly_error_info(
+        kind, diagnostic.stderr, diagnostic.stdout, diagnostic.returncode
+    )
+    if legacy_code != "GIT_COMMAND_FAILED":
+        code = legacy_code
+    else:
+        code = "GIT_COMMAND_FAILED"
+    return GitFailure(
+        code=code,
+        operation=kind,
+        severity=GitSeverity.ERROR,
+        diagnostic=diagnostic,
+        retryable=None,
+        parameters=parameters,
+    )
 
 
 def _git_executable() -> str | None:
@@ -200,59 +375,156 @@ def _run_sync(
             args,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=timeout,
             env=env,
             check=False,
         )
     except FileNotFoundError as exc:
-        raise GitError("No se encontró el ejecutable Git en el sistema.") from exc
-    except subprocess.TimeoutExpired as exc:
+        command = tuple(str(arg) for arg in args)
+        diagnostic = GitDiagnostic(
+            command=command,
+            phase="execute",
+            started=False,
+        )
         raise GitError(
-            f"Git no respondió en {timeout} segundos. La operación se detuvo."
+            "No se encontró el ejecutable Git en el sistema.",
+            command=command,
+            diagnostic=diagnostic,
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        command = tuple(str(arg) for arg in args)
+        diagnostic = GitDiagnostic(
+            command=command,
+            phase="execute",
+            started=True,
+            timed_out=True,
+        )
+        raise GitError(
+            f"Git no respondió en {timeout} segundos. La operación se detuvo.",
+            command=command,
+            diagnostic=diagnostic,
         ) from exc
 
 
-def detect_repository(
-    path: str, *, timeout: int = DETECT_TIMEOUT
-) -> GitRepository | None:
-    """Return the repository rooted exactly at *path*, or ``None``.
+def _observation_failure(
+    code: str,
+    operation: str,
+    diagnostic: GitDiagnostic,
+    *,
+    repository: str = "",
+    status: object | None = None,
+    files: tuple[object, ...] = (),
+    complete: bool = False,
+    severity: GitSeverity = GitSeverity.ERROR,
+    parameters: Mapping[str, object] | None = None,
+) -> GitObservationResult:
+    failure = GitFailure(
+        code=code,
+        operation=operation,
+        severity=severity,
+        diagnostic=diagnostic,
+        parameters=parameters or {"repository": repository, "phase": diagnostic.phase},
+    )
+    return GitObservationResult(
+        repository=repository,
+        status=status,
+        files=tuple(files),
+        failure=failure,
+        diagnostic=diagnostic,
+        severity=severity,
+        complete=complete,
+    )
 
-    Both a normal ``.git`` directory and a gitfile (``.git`` file pointing to a
-    separate git directory, as used by worktrees/submodules) are accepted.  A
-    directory that merely contains an ordinary file called ``.git`` is not.
-    """
-    if not path:
-        return None
-    root = os.path.abspath(os.path.expanduser(path))
-    if not os.path.isdir(root):
-        return None
-    if not os.path.lexists(os.path.join(root, ".git")):
-        return None
+
+def _detect_repository_observation(
+    path: str, *, timeout: int = DETECT_TIMEOUT
+) -> tuple[GitRepository | None, GitObservationResult | None]:
+    root = os.path.abspath(os.path.expanduser(path)) if path else ""
+    command = ("git", "-C", root, "rev-parse", "--show-toplevel")
+    base_params = {"repository": root, "phase": "detect"}
+    if not root or not os.path.isdir(root) or not os.path.lexists(os.path.join(root, ".git")):
+        diagnostic = GitDiagnostic(
+            command=command,
+            phase="detect",
+            started=False,
+            parameters=base_params,
+        )
+        return None, _observation_failure(
+            "NOT_A_GIT_REPOSITORY", "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
     git = _git_executable()
     if git is None:
-        return None
+        diagnostic = GitDiagnostic(
+            command=command,
+            phase="detect",
+            started=False,
+            parameters=base_params,
+        )
+        return None, _observation_failure(
+            "GIT_EXECUTABLE_MISSING", "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
     try:
         result = _run_sync(
             [git, "-C", root, "rev-parse", "--show-toplevel"],
             timeout=timeout,
             env=_environment(optional_locks=True),
         )
-    except GitError:
-        return None
+    except GitError as exc:
+        diagnostic = exc.diagnostic or GitDiagnostic(
+            command=command, phase="detect", started=False, parameters=base_params
+        )
+        failure = classify_git_failure("status", diagnostic, repository=root)
+        return None, _observation_failure(
+            failure.code, "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
+    diagnostic = GitDiagnostic(
+        command=command,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        phase="detect",
+        parameters=base_params,
+    )
     if result.returncode != 0:
-        return None
+        failure = classify_git_failure("status", diagnostic, repository=root)
+        return None, _observation_failure(
+            failure.code, "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
     top = result.stdout.strip().splitlines()
     if not top:
-        return None
+        return None, _observation_failure(
+            "NOT_A_GIT_REPOSITORY", "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
     top_level = top[-1].strip()
     try:
         if os.path.normcase(os.path.realpath(top_level)) != os.path.normcase(
             os.path.realpath(root)
         ):
-            return None
+            return None, _observation_failure(
+                "NOT_A_GIT_REPOSITORY", "detect", diagnostic,
+                repository=root, parameters=base_params,
+            )
     except OSError:
-        return None
-    return GitRepository(path=root, top_level=top_level)
+        return None, _observation_failure(
+            "NOT_A_GIT_REPOSITORY", "detect", diagnostic,
+            repository=root, parameters=base_params,
+        )
+    return GitRepository(path=root, top_level=top_level), None
+
+
+def detect_repository(
+    path: str, *, timeout: int = DETECT_TIMEOUT
+) -> GitRepository | None:
+    """Compatibility wrapper: structured observation is available via observe APIs."""
+    detected, _observation = _detect_repository_observation(path, timeout=timeout)
+    return detected
 
 
 def parse_status(
@@ -329,42 +601,156 @@ def parse_status(
     )
 
 
-def git_status(repository: str, *, timeout: int = STATUS_TIMEOUT) -> GitStatus:
-    """Read-only status for the repository rooted exactly at *repository*."""
-    detected = detect_repository(repository)
-    if detected is None:
-        raise GitError("El directorio ya no es un repositorio Git válido.")
-    git = _git_executable()
-    if git is None:
-        raise GitError("No se encontró el ejecutable Git en el sistema.")
-    result = _run_sync(
-        [
-            git,
-            "-C",
-            detected.path,
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--untracked-files=normal",
-            "-z",
-        ],
-        timeout=timeout,
-        env=_environment(optional_locks=True),
+def _read_remotes_observation(
+    git: str, repository: str, *, timeout: int = STATUS_TIMEOUT
+) -> tuple[tuple[str, ...], tuple[str, ...], GitFailure | None]:
+    command = (git, "-C", repository, "remote", "-v")
+    try:
+        result = _run_sync(
+            list(command),
+            timeout=timeout,
+            env=_environment(optional_locks=True),
+        )
+    except GitError as exc:
+        diagnostic = exc.diagnostic or GitDiagnostic(
+            command=command,
+            phase="remotes",
+            started=False,
+            parameters={"repository": repository, "phase": "remotes"},
+        )
+        failure = classify_git_failure("status", diagnostic, repository=repository)
+        return (), (), GitFailure(
+            code=failure.code,
+            operation="remotes",
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": repository, "phase": "remotes"},
+        )
+    diagnostic = GitDiagnostic(
+        command=command,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        phase="remotes",
+        parameters={"repository": repository, "phase": "remotes"},
     )
     if result.returncode != 0:
-        raise GitError(
-            friendly_error("status", result.stderr, result.stdout, result.returncode),
-            stdout=result.stdout,
-            stderr=result.stderr,
-            returncode=result.returncode,
+        return (), (), GitFailure(
+            code="GIT_REMOTE_QUERY_FAILED",
+            operation="remotes",
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": repository, "phase": "remotes"},
         )
-    remotes, remote_urls = _read_remotes(git, detected.path, timeout=timeout)
-    return parse_status(
+    names, urls = parse_remotes(result.stdout)
+    return names, urls, None
+
+
+def observe_git_status(
+    repository: str, *, timeout: int = STATUS_TIMEOUT
+) -> GitObservationResult:
+    """Observe status with a structured result, preserving partial data."""
+    detected, detection_failure = _detect_repository_observation(repository)
+    if detected is None:
+        assert detection_failure is not None
+        return detection_failure
+    git = _git_executable()
+    command = (
+        git,
+        "-C",
+        detected.path,
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+        "-z",
+    )
+    if git is None:
+        diagnostic = GitDiagnostic(
+            command=command,
+            phase="status",
+            started=False,
+            parameters={"repository": detected.path, "phase": "status"},
+        )
+        return _observation_failure(
+            "GIT_EXECUTABLE_MISSING", "status", diagnostic,
+            repository=detected.path,
+        )
+    try:
+        result = _run_sync(
+            list(command),
+            timeout=timeout,
+            env=_environment(optional_locks=True),
+        )
+    except GitError as exc:
+        diagnostic = exc.diagnostic or GitDiagnostic(
+            command=command,
+            phase="status",
+            started=False,
+            parameters={"repository": detected.path, "phase": "status"},
+        )
+        failure = classify_git_failure("status", diagnostic, repository=detected.path)
+        return _observation_failure(
+            failure.code, "status", diagnostic,
+            repository=detected.path,
+        )
+    diagnostic = GitDiagnostic(
+        command=command,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        phase="status",
+        parameters={"repository": detected.path, "phase": "status"},
+    )
+    if result.returncode != 0:
+        failure = classify_git_failure("status", diagnostic, repository=detected.path)
+        return _observation_failure(
+            failure.code, "status", diagnostic,
+            repository=detected.path,
+        )
+    names, urls, remote_failure = _read_remotes_observation(
+        git, detected.path, timeout=timeout
+    )
+    status = parse_status(
         detected.path,
         result.stdout,
-        remotes=remotes,
-        remote_urls=remote_urls,
+        remotes=names,
+        remote_urls=urls,
     )
+    if remote_failure is not None:
+        return GitObservationResult(
+            repository=detected.path,
+            status=status,
+            files=(),
+            failure=remote_failure,
+            diagnostic=diagnostic,
+            severity=GitSeverity.ERROR,
+            complete=False,
+        )
+    return GitObservationResult(
+        repository=detected.path,
+        status=status,
+        files=(),
+        diagnostic=diagnostic,
+        severity=GitSeverity.INFO,
+        complete=True,
+    )
+
+
+def git_status(repository: str, *, timeout: int = STATUS_TIMEOUT) -> GitStatus:
+    """Compatibility wrapper over the structured status observer."""
+    observed = observe_git_status(repository, timeout=timeout)
+    if observed.status is None:
+        failure = observed.failure
+        raise GitError(
+            "No se pudo observar el repositorio Git.",
+            code=failure.code if failure is not None else "",
+            diagnostic=observed.diagnostic,
+            stdout=observed.diagnostic.stdout if observed.diagnostic else "",
+            stderr=observed.diagnostic.stderr if observed.diagnostic else "",
+            returncode=observed.diagnostic.returncode if observed.diagnostic else None,
+        )
+    return observed.status
 
 
 def parse_remotes(output: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -382,99 +768,87 @@ def parse_remotes(output: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(names), tuple(urls)
 
 
-def _read_remotes(
-    git: str, repository: str, *, timeout: int = STATUS_TIMEOUT
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    result = _run_sync(
-        [git, "-C", repository, "remote", "-v"],
-        timeout=timeout,
-        env=_environment(optional_locks=True),
-    )
-    if result.returncode != 0:
-        return (), ()
-    return parse_remotes(result.stdout)
-
-
-def _read_file_list(
-    git: str, repository: str, args: list[str], *, timeout: int = STATUS_TIMEOUT
-) -> tuple[str, ...]:
-    result = _run_sync(
-        [git, "-C", repository, *args],
-        timeout=timeout,
-        env=_environment(optional_locks=True),
-    )
-    if result.returncode != 0:
-        return ()
-    return tuple(part for part in result.stdout.split("\0") if part)
-
-
-def git_status_files(
-    repository: str, *, timeout: int = STATUS_TIMEOUT
-) -> list[GitFileStatus]:
-    """List repository files with their Git status, without modifying them.
-
-    Tracked files come from ``git ls-files``; ignored files are obtained
-    explicitly with ``git ls-files --others --ignored``. The porcelain v2
-    status supplies staged, unstaged, untracked and conflict states. A file
-    with both staged and unstaged changes keeps both flags.
-    """
-    detected = detect_repository(repository)
-    if detected is None:
-        raise GitError("El directorio ya no es un repositorio Git válido.")
-    git = _git_executable()
-    if git is None:
-        raise GitError("No se encontró el ejecutable Git en el sistema.")
-    tracked = _read_file_list(git, detected.path, ["ls-files", "-z"], timeout=timeout)
-    untracked = _read_file_list(
-        git,
-        detected.path,
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-        timeout=timeout,
-    )
-    ignored = _read_file_list(
-        git,
-        detected.path,
-        ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
-        timeout=timeout,
-    )
-    result = _run_sync(
-        [
-            git,
-            "-C",
-            detected.path,
-            "status",
-            "--porcelain=v2",
-            "--untracked-files=normal",
-            "-z",
-        ],
-        timeout=timeout,
-        env=_environment(optional_locks=True),
-    )
-    if result.returncode != 0:
-        raise GitError(
-            friendly_error("status", result.stderr, result.stdout, result.returncode),
-            stdout=result.stdout,
-            stderr=result.stderr,
-            returncode=result.returncode,
+def _read_file_list_observation(
+    git: str,
+    repository: str,
+    args: list[str],
+    *,
+    phase: str,
+    timeout: int = STATUS_TIMEOUT,
+) -> tuple[tuple[str, ...], GitFailure | None]:
+    command = (git, "-C", repository, *args)
+    try:
+        result = _run_sync(
+            list(command),
+            timeout=timeout,
+            env=_environment(optional_locks=True),
         )
+    except GitError as exc:
+        diagnostic = exc.diagnostic or GitDiagnostic(
+            command=command,
+            phase=phase,
+            started=False,
+            parameters={"repository": repository, "phase": phase},
+        )
+        failure = classify_git_failure("status", diagnostic, repository=repository)
+        return (), GitFailure(
+            code=failure.code,
+            operation=phase,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": repository, "phase": phase},
+        )
+    diagnostic = GitDiagnostic(
+        command=command,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        phase=phase,
+        parameters={"repository": repository, "phase": phase},
+    )
+    if result.returncode != 0:
+        return (), GitFailure(
+            code="GIT_COMMAND_FAILED",
+            operation=phase,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": repository, "phase": phase},
+        )
+    return tuple(part for part in result.stdout.split("\0") if part), None
 
+
+
+
+def parse_status_files(
+    repository: str,
+    output: str,
+    tracked_paths: tuple[str, ...] | list[str],
+    untracked_paths: tuple[str, ...] | list[str],
+    ignored_paths: tuple[str, ...] | list[str],
+) -> list[GitFileStatus]:
+    """Build file states from ``status`` output and path lists."""
     by_path: dict[str, GitFileStatus] = {
-        path: GitFileStatus(path=path, tracked_clean=True) for path in tracked
+        path: GitFileStatus(path=path, tracked_clean=True)
+        for path in tracked_paths
     }
-    for path in untracked:
+    for path in untracked_paths:
         by_path[path] = replace(
             by_path.get(path, GitFileStatus(path=path)),
             untracked=True,
             tracked_clean=False,
+            index_status="?",
+            worktree_status="?",
         )
-    for path in ignored:
+    for path in ignored_paths:
         by_path[path] = replace(
             by_path.get(path, GitFileStatus(path=path)),
             ignored=True,
             tracked_clean=False,
+            index_status="!",
+            worktree_status="!",
         )
 
-    for record in result.stdout.split("\0"):
+    for record in output.split("\0"):
         if not record:
             continue
         if record.startswith(("1 ", "2 ")):
@@ -494,6 +868,8 @@ def git_status_files(
                 staged=(x != ".") or current.staged,
                 unstaged=(y not in (".", "?")) or current.unstaged,
                 tracked_clean=False,
+                index_status=x,
+                worktree_status=y,
             )
         elif record.startswith("u "):
             parts = record.split(" ", 10)
@@ -502,16 +878,135 @@ def git_status_files(
             path = parts[10]
             current = by_path.get(path, GitFileStatus(path=path))
             by_path[path] = replace(
-                current, conflict=True, tracked_clean=False
+                current,
+                conflict=True,
+                tracked_clean=False,
+                index_status="U",
+                worktree_status="U",
             )
         elif record.startswith("? "):
             path = record[2:]
             current = by_path.get(path, GitFileStatus(path=path))
             by_path[path] = replace(
-                current, untracked=True, tracked_clean=False
+                current,
+                untracked=True,
+                tracked_clean=False,
+                index_status="?",
+                worktree_status="?",
             )
 
     return [by_path[path] for path in sorted(by_path)]
+
+
+def observe_git_status_files(
+    repository: str, *, timeout: int = STATUS_TIMEOUT
+) -> GitObservationResult:
+    """Observe status and file inventory as one structured, partial-aware result."""
+    observed = observe_git_status(repository, timeout=timeout)
+    if observed.status is None:
+        return observed
+    if not observed.repository:
+        return observed
+    git = _git_executable()
+    if git is None:
+        diagnostic = GitDiagnostic(
+            command=("git", "-C", observed.repository, "ls-files"),
+            phase="files",
+            started=False,
+            parameters={"repository": observed.repository, "phase": "files"},
+        )
+        return _observation_failure(
+            "GIT_EXECUTABLE_MISSING", "files", diagnostic,
+            repository=observed.repository,
+            status=observed.status,
+        )
+    tracked, tracked_failure = _read_file_list_observation(
+        git, observed.repository, ["ls-files", "-z"], phase="files_tracked", timeout=timeout
+    )
+    untracked, untracked_failure = _read_file_list_observation(
+        git,
+        observed.repository,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        phase="files_untracked",
+        timeout=timeout,
+    )
+    ignored, ignored_failure = _read_file_list_observation(
+        git,
+        observed.repository,
+        ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        phase="files_ignored",
+        timeout=timeout,
+    )
+    failures = [
+        failure for failure in (tracked_failure, untracked_failure, ignored_failure)
+        if failure is not None
+    ]
+    status_output = observed.diagnostic.stdout if observed.diagnostic else ""
+    try:
+        files = tuple(
+            parse_status_files(
+                observed.repository, status_output, tracked, untracked, ignored
+            )
+        )
+    except Exception:
+        diagnostic = GitDiagnostic(
+            command=("git", "-C", observed.repository, "status", "--porcelain=v2", "-z"),
+            phase="files",
+            started=False,
+            parameters={"repository": observed.repository, "phase": "files"},
+        )
+        return _observation_failure(
+            "GIT_COMMAND_FAILED", "files", diagnostic,
+            repository=observed.repository,
+            status=observed.status,
+            complete=False,
+        )
+    if failures:
+        failure = failures[0]
+        secondary = list(failures[1:])
+        if observed.failure is not None:
+            secondary.append(observed.failure)
+    else:
+        failure = observed.failure
+        secondary = []
+    complete = bool(observed.complete and not failures)
+    if failure is not None:
+        return GitObservationResult(
+            repository=observed.repository,
+            status=observed.status,
+            files=files,
+            failure=failure,
+            diagnostic=failure.diagnostic or observed.diagnostic,
+            severity=GitSeverity.ERROR,
+            complete=complete,
+            warnings=tuple(secondary),
+        )
+    return GitObservationResult(
+        repository=observed.repository,
+        status=observed.status,
+        files=files,
+        diagnostic=observed.diagnostic,
+        severity=GitSeverity.INFO,
+        complete=True,
+    )
+
+
+def git_status_files(
+    repository: str, *, timeout: int = STATUS_TIMEOUT
+) -> list[GitFileStatus]:
+    """Compatibility wrapper over the structured status/file observer."""
+    observed = observe_git_status_files(repository, timeout=timeout)
+    if observed.status is None:
+        failure = observed.failure
+        raise GitError(
+            "No se pudo observar el inventario Git.",
+            code=failure.code if failure is not None else "",
+            diagnostic=observed.diagnostic,
+            stdout=observed.diagnostic.stdout if observed.diagnostic else "",
+            stderr=observed.diagnostic.stderr if observed.diagnostic else "",
+            returncode=observed.diagnostic.returncode if observed.diagnostic else None,
+        )
+    return list(observed.files)
 
 
 def has_staged_changes(repository: str, *, timeout: int = STATUS_TIMEOUT) -> bool:
@@ -557,109 +1052,231 @@ def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
-def friendly_error(
+def friendly_error_info(
     kind: str, stderr: str = "", stdout: str = "", returncode: int | None = None
-) -> str:
-    """Translate common Git failures into actionable Spanish messages."""
+) -> tuple[str, str]:
+    """Return a stable code and a presentable message for a Git failure."""
     detail = (stderr or stdout or "").strip()
     low = detail.casefold()
     first = _first_line(detail)
 
     if "not a git repository" in low:
-        return "El directorio ya no es un repositorio Git válido."
+        return (
+            "NOT_A_GIT_REPOSITORY",
+            "El directorio ya no es un repositorio Git válido.",
+        )
     if "safe.directory" in low:
         return (
-            "Git rechazó el repositorio por seguridad (safe.directory). "
-            "Revise la configuración de Git del usuario."
+            "GIT_SAFE_DIRECTORY",
+            (
+                "Git rechazó el repositorio por seguridad (safe.directory). "
+                "Revise la configuración de Git del usuario."
+            ),
         )
+    # Textual patterns are auxiliary compatibility evidence only. They cover
+    # known EN/ES messages because Git exposes no structured authentication or
+    # network cause; unknown/localized text still falls back to a generic code.
     ssh_failure = (
         "permission denied (publickey" in low
         or "no such identity" in low
         or "host key verification failed" in low
         or "askpass" in low
         or "can't open display" in low
+        or "permiso denegado (publickey" in low
+        or "no se encontró la identidad" in low
+        or "verificación de la clave del host" in low
+        or "no se pudo abrir la pantalla" in low
     )
     auth_failure = (
         "authentication failed" in low
         or "permission denied" in low
         or "could not read username" in low
         or "terminal prompts disabled" in low
+        or "no se pudo autenticar" in low
+        or "autenticación fallida" in low
+        or "permiso denegado" in low
+        or "no se pudo leer el nombre de usuario" in low
+        or "prompts de terminal deshabilitados" in low
     )
     connection_failure = (
         "could not resolve host" in low
         or "failed to connect" in low
         or "connection timed out" in low
         or "network is unreachable" in low
+        or "no se pudo resolver el host" in low
+        or "no se pudo conectar" in low
+        or "tiempo de espera de la conexión" in low
+        or "red inalcanzable" in low
     )
     if kind in ("fetch", "pull", "push"):
         if ssh_failure:
             return (
-                "No se pudo autenticar por SSH. Si la clave tiene passphrase, "
-                "Gipler intenta mostrar un diálogo gráfico; también puede "
-                "cargarla en ssh-agent o revisar la configuración SSH del usuario."
+                "SSH_AUTHENTICATION_FAILED",
+                (
+                    "No se pudo autenticar por SSH. Si la clave tiene passphrase, "
+                    "Gipler intenta mostrar un diálogo gráfico; también puede "
+                    "cargarla en ssh-agent o revisar la configuración SSH del usuario."
+                ),
             )
         if auth_failure:
             return (
-                "No se pudo autenticar con el remoto. "
-                "Revise sus credenciales o su agente SSH."
+                "AUTHENTICATION_FAILED",
+                (
+                    "No se pudo autenticar con el remoto. "
+                    "Revise sus credenciales o su agente SSH."
+                ),
             )
         if connection_failure:
-            return "No se pudo conectar con el remoto. Revise la red o el remoto."
+            return (
+                "REMOTE_CONNECTION_FAILED",
+                "No se pudo conectar con el remoto. Revise la red o el remoto.",
+            )
     if kind == "pull":
         if (
             "not possible to fast-forward" in low
             or "diverging branches" in low
             or "would be overwritten by merge" in low
+            or "no es posible avanzar" in low
+            or "ramas divergentes" in low
         ):
             return (
-                "Pull detenido: la rama no puede avanzar mediante fast-forward. "
-                "No se hizo merge ni se descartaron cambios."
+                "PULL_NOT_FAST_FORWARD",
+                (
+                    "Pull detenido: la rama no puede avanzar mediante fast-forward. "
+                    "No se hizo merge ni se descartaron cambios."
+                ),
             )
         if (
             "local changes" in low
             or "please commit your changes or stash them" in low
             or "would be overwritten by" in low
+            or "cambios locales" in low
+            or "confirme los cambios o guárdelos" in low
         ):
             return (
-                "Pull detenido: hay cambios locales que impiden la actualización. "
-                "No se descartó ningún cambio."
+                "PULL_LOCAL_CHANGES",
+                (
+                    "Pull detenido: hay cambios locales que impiden la actualización. "
+                    "No se descartó ningún cambio."
+                ),
             )
         if (
             "no tracking information" in low
             or "there is no tracking information" in low
             or "no such remote" in low
         ):
-            return "Pull detenido: la rama actual no tiene una rama remota configurada."
+            return (
+                "PULL_NO_UPSTREAM",
+                "Pull detenido: la rama actual no tiene una rama remota configurada.",
+            )
     if kind == "push":
         if (
             "non-fast-forward" in low
             or "fetch first" in low
             or "[rejected]" in low
             or "failed to push some refs" in low
+            or "rechazado" in low
         ):
             return (
-                "Push rechazado: el remoto tiene cambios que no están en local. "
-                "No se hizo merge, rebase ni reset."
+                "PUSH_REJECTED",
+                (
+                    "Push rechazado: el remoto tiene cambios que no están en local. "
+                    "No se hizo merge, rebase ni reset."
+                ),
             )
         if (
             "no configured push destination" in low
             or "no upstream branch" in low
             or "has no upstream branch" in low
         ):
-            return "Push detenido: la rama actual no tiene un remoto configurado."
-    if kind == "stage":
-        return "No se pudieron preparar los archivos seleccionados."
-    if kind in ("commit", "commit_selected"):
-        if "nothing to commit" in low:
-            return "No hay archivos preparados para el commit."
-        if "please tell me who you are" in low:
             return (
-                "Git no tiene configurado user.name o user.email. "
-                "Configúrelos antes de hacer el commit."
+                "PUSH_NO_UPSTREAM",
+                "Push detenido: la rama actual no tiene un remoto configurado.",
+            )
+    if kind == "stage":
+        return (
+            "STAGE_FAILED",
+            "No se pudieron preparar los archivos seleccionados.",
+        )
+    if kind == "commit":
+        if "nothing to commit" in low or "nada que confirmar" in low:
+            return (
+                "COMMIT_NOTHING_STAGED",
+                "No hay archivos preparados para el commit.",
+            )
+        if "please tell me who you are" in low or "dime quién eres" in low:
+            return (
+                "COMMIT_IDENTITY_MISSING",
+                (
+                    "Git no tiene configurado user.name o user.email. "
+                    "Configúrelos antes de hacer el commit."
+                ),
             )
     if first:
-        return first
-    return f"Git terminó con código {returncode if returncode is not None else 'desconocido'}."
+        return "GIT_COMMAND_FAILED", first
+    return (
+        "GIT_COMMAND_FAILED",
+        f"Git terminó con código {returncode if returncode is not None else 'desconocido'}.",
+    )
+
+
+def friendly_error(
+    kind: str, stderr: str = "", stdout: str = "", returncode: int | None = None
+) -> str:
+    """Translate common Git failures into actionable Spanish messages."""
+    return _git_text(friendly_error_info(kind, stderr, stdout, returncode)[1])
+
+
+def _operation_diagnostic(
+    command: tuple[str, ...],
+    *,
+    phase: str,
+    repository: str,
+    kind: str,
+    returncode: int | None = None,
+    stdout: str = "",
+    stderr: str = "",
+    started: bool = True,
+    timed_out: bool = False,
+) -> GitDiagnostic:
+    return GitDiagnostic(
+        command=command,
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        phase=phase,
+        parameters={"repository": repository, "operation": kind},
+        started=started,
+        timed_out=timed_out,
+    )
+
+
+def _operation_failure_result(
+    *,
+    kind: str,
+    repository: str,
+    message: str,
+    diagnostic: GitDiagnostic,
+    failure: GitFailure,
+    stdout: str = "",
+    stderr: str = "",
+    returncode: int | None = None,
+) -> GitOperationResult:
+    return GitOperationResult(
+        kind=kind,
+        repository=repository,
+        ok=False,
+        message=message,
+        stdout=stdout,
+        stderr=stderr,
+        returncode=returncode,
+        refresh_comparison=False,
+        code=failure.code,
+        diagnostic=diagnostic,
+        severity=GitSeverity.ERROR,
+        parameters=dict(failure.parameters),
+        failure=failure,
+    )
 
 
 def run_operation(
@@ -674,74 +1291,201 @@ def run_operation(
         raise ValueError(f"operación Git desconocida: {kind}")
     detected = detect_repository(repository)
     if detected is None:
-        return GitOperationResult(
+        diagnostic = _operation_diagnostic(
+            ("git", "-C", repository, "rev-parse", "--show-toplevel"),
+            phase="detect",
+            repository=repository,
+            kind=kind,
+            started=False,
+        )
+        failure = GitFailure(
+            code="NOT_A_GIT_REPOSITORY",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": repository, "phase": "detect"},
+        )
+        return _operation_failure_result(
             kind=kind,
             repository=repository,
-            ok=False,
             message="El directorio ya no es un repositorio Git válido.",
-            refresh_comparison=False,
+            diagnostic=diagnostic,
+            failure=failure,
         )
     try:
         args = _operation_args(kind, message)
     except GitError as exc:
-        return GitOperationResult(
+        command = ("git", "-C", detected.path, kind)
+        diagnostic = exc.diagnostic or _operation_diagnostic(
+            command,
+            phase="operation",
+            repository=detected.path,
+            kind=kind,
+            started=False,
+        )
+        failure = GitFailure(
+            code="COMMIT_MESSAGE_EMPTY" if kind == "commit" else "GIT_COMMAND_FAILED",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": detected.path, "phase": "operation"},
+        )
+        return _operation_failure_result(
             kind=kind,
             repository=detected.path,
-            ok=False,
             message=str(exc),
+            diagnostic=diagnostic,
+            failure=failure,
+            stdout=exc.stdout,
+            stderr=exc.stderr,
+            returncode=exc.returncode,
         )
+    command = tuple([git := _git_executable() or "git", "-C", detected.path, *args])
     if kind == "commit":
         try:
             if not has_staged_changes(detected.path):
-                return GitOperationResult(
+                diagnostic = _operation_diagnostic(
+                    ("git", "-C", detected.path, "diff", "--cached", "--name-only", "-z"),
+                    phase="commit",
+                    repository=detected.path,
+                    kind=kind,
+                )
+                failure = GitFailure(
+                    code="COMMIT_NOTHING_STAGED",
+                    operation=kind,
+                    severity=GitSeverity.ERROR,
+                    diagnostic=diagnostic,
+                    parameters={"repository": detected.path, "phase": "commit"},
+                )
+                return _operation_failure_result(
                     kind="commit",
                     repository=detected.path,
-                    ok=False,
                     message=(
                         "No hay archivos preparados para el commit. "
                         "Prepare archivos en el índice Git antes de confirmar."
                     ),
+                    diagnostic=diagnostic,
+                    failure=failure,
                 )
         except GitError as exc:
-            return GitOperationResult(
+            diagnostic = exc.diagnostic or _operation_diagnostic(
+                ("git", "-C", detected.path, "diff", "--cached", "--name-only", "-z"),
+                phase="commit",
+                repository=detected.path,
+                kind="commit",
+                started=False,
+            )
+            failure = classify_git_failure(
+                "commit",
+                diagnostic,
+                repository=detected.path,
+            )
+            return _operation_failure_result(
                 kind="commit",
                 repository=detected.path,
-                ok=False,
                 message=str(exc),
+                diagnostic=diagnostic,
+                failure=failure,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
+                returncode=exc.returncode,
             )
-    git = _git_executable()
-    if git is None:
-        return GitOperationResult(
+    if git == "git" and _git_executable() is None:
+        diagnostic = _operation_diagnostic(
+            command,
+            phase="operation",
+            repository=detected.path,
+            kind=kind,
+            started=False,
+        )
+        failure = GitFailure(
+            code="GIT_EXECUTABLE_MISSING",
+            operation=kind,
+            severity=GitSeverity.ERROR,
+            diagnostic=diagnostic,
+            parameters={"repository": detected.path, "phase": "operation"},
+        )
+        return _operation_failure_result(
             kind=kind,
             repository=detected.path,
-            ok=False,
             message="No se encontró el ejecutable Git en el sistema.",
+            diagnostic=diagnostic,
+            failure=failure,
         )
-    result = _run_sync(
-        [git, "-C", detected.path, *args],
-        timeout=timeout,
-        env=_environment(no_prompt=True),
+    try:
+        result = _run_sync(
+            list(command),
+            timeout=timeout,
+            env=_environment(no_prompt=True),
+        )
+    except GitError as exc:
+        diagnostic = exc.diagnostic or _operation_diagnostic(
+            command,
+            phase="operation",
+            repository=detected.path,
+            kind=kind,
+            started=False,
+        )
+        failure = classify_git_failure(
+            kind,
+            diagnostic,
+            repository=detected.path,
+        )
+        return _operation_failure_result(
+            kind=kind,
+            repository=detected.path,
+            message=str(exc),
+            diagnostic=diagnostic,
+            failure=failure,
+            stdout=exc.stdout,
+            stderr=exc.stderr,
+            returncode=exc.returncode,
+        )
+    diagnostic = _operation_diagnostic(
+        command,
+        phase="operation",
+        repository=detected.path,
+        kind=kind,
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
     )
     ok = result.returncode == 0
-    message_text = (
-        {
+    if ok:
+        failure = None
+        severity = GitSeverity.INFO
+        code = ""
+        message_text = {
             "fetch": "Fetch completado.",
             "pull": "Pull completado.",
             "commit": "Commit creado.",
             "push": "Push completado.",
         }[kind]
-        if ok
-        else friendly_error(kind, result.stderr, result.stdout, result.returncode)
-    )
+    else:
+        failure = classify_git_failure(
+            kind,
+            diagnostic,
+            repository=detected.path,
+        )
+        severity = GitSeverity.ERROR
+        code = failure.code
+        _, message_text = friendly_error_info(
+            kind, result.stderr, result.stdout, result.returncode
+        )
     return GitOperationResult(
         kind=kind,
         repository=detected.path,
         ok=ok,
         message=message_text,
+        code=code,
         stdout=result.stdout,
         stderr=result.stderr,
         returncode=result.returncode,
         refresh_comparison=ok and kind in ("pull", "commit"),
+        diagnostic=diagnostic,
+        severity=severity,
+        parameters=dict(failure.parameters) if failure is not None else {},
+        failure=failure,
     )
 
 
@@ -809,13 +1553,29 @@ def git_discard_file(
     if staged:
         args.append("--staged")
     args.extend(["--", relative])
-    result = _run_sync(args, timeout=timeout, env=_environment())
+    command = tuple(args)
+    result = _run_sync(list(command), timeout=timeout, env=_environment())
+    diagnostic = _operation_diagnostic(
+        command,
+        phase="discard",
+        repository=root,
+        kind="discard",
+        returncode=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+    )
     if result.returncode != 0:
+        failure = classify_git_failure(
+            "discard", diagnostic, repository=root
+        )
         raise GitError(
             friendly_error("discard", result.stderr, result.stdout, result.returncode),
+            command=command,
             stdout=result.stdout,
             stderr=result.stderr,
             returncode=result.returncode,
+            code=failure.code,
+            diagnostic=diagnostic,
         )
     return GitOperationResult(
         kind="discard",
@@ -826,4 +1586,6 @@ def git_discard_file(
         stderr=result.stderr,
         returncode=result.returncode,
         refresh_comparison=True,
+        diagnostic=diagnostic,
+        severity=GitSeverity.INFO,
     )
