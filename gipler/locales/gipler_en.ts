@@ -683,6 +683,48 @@ Protection against external processes that ignore locks is limited.</translation
       <source>No se pudo marcar como indeterminado</source>
       <translation>Could not mark as indeterminate</translation>
     </message>
+    <message>
+      <source>Maestro: %1</source>
+      <translation>Master: %1</translation>
+    </message>
+    <message>
+      <source>disponible</source>
+      <translation>available</translation>
+    </message>
+    <message>
+      <source>no disponible</source>
+      <translation>not available</translation>
+    </message>
+    <message>
+      <source>Archivos: %1</source>
+      <translation>Files: %1</translation>
+    </message>
+    <message>
+      <source>No aplicable
+Esta vista no utiliza el directorio maestro</source>
+      <translation>Not applicable
+This view does not use the master directory</translation>
+    </message>
+    <message>
+      <source>No aplicable
+Esta vista no utiliza el directorio de referencia</source>
+      <translation>Not applicable
+This view does not use the reference directory</translation>
+    </message>
+    <message>
+      <source>No aplicable
+El directorio maestro no participa en esta vista Git</source>
+      <translation>Not applicable
+Master directory does not take part in this Git view</translation>
+    </message>
+    <message>
+      <source>Directorio no aplicable en esta vista</source>
+      <translation>Directory not applicable in this view</translation>
+    </message>
+    <message>
+      <source>Repositorio Git no aplicable</source>
+      <translation>Git repository not applicable</translation>
+    </message>
   </context>
   <context>
     <name>Gipler.Home</name>
@@ -1254,6 +1296,18 @@ Protection against external processes that ignore locks is limited.</translation
       <source>Marcar como indeterminado</source>
       <translation>Mark as indeterminate</translation>
     </message>
+    <message>
+      <source>Seleccionar para indeterminar</source>
+      <translation>Select for indetermination</translation>
+    </message>
+    <message>
+      <source>Seleccionar para excluir</source>
+      <translation>Select for exclusion</translation>
+    </message>
+    <message>
+      <source>Nombre</source>
+      <translation>Name</translation>
+    </message>
   </context>
   <context>
     <name>Gipler.Compare</name>
@@ -1450,6 +1504,14 @@ Do you want to replace it anyway?</translation>
     <message>
       <source>Marcar como indeterminado</source>
       <translation>Mark as indeterminate</translation>
+    </message>
+    <message>
+      <source>Seleccionar todo</source>
+      <translation>Select all</translation>
+    </message>
+    <message>
+      <source>Deseleccionar todo</source>
+      <translation>Deselect all</translation>
     </message>
   </context>
   <context>
@@ -2484,6 +2546,38 @@ No rebase, merge, or reset will be performed if the remote has diverged.</transl
     <message>
       <source>El descarte requiere el motor con coordinación duradera.</source>
       <translation>Discard requires the engine with durable coordination.</translation>
+    </message>
+    <message>
+      <source>Nuevo · Sin seguimiento</source>
+      <translation>New · Untracked</translation>
+    </message>
+    <message>
+      <source>Preparado + cambios pendientes</source>
+      <translation>Staged + pending changes</translation>
+    </message>
+    <message>
+      <source>Nuevo · Preparado</source>
+      <translation>New · Staged</translation>
+    </message>
+    <message>
+      <source>Eliminado · Preparado</source>
+      <translation>Deleted · Staged</translation>
+    </message>
+    <message>
+      <source>Renombrado · Preparado</source>
+      <translation>Renamed · Staged</translation>
+    </message>
+    <message>
+      <source>Modificado · Preparado</source>
+      <translation>Modified · Staged</translation>
+    </message>
+    <message>
+      <source>Eliminado · Sin preparar</source>
+      <translation>Deleted · Unstaged</translation>
+    </message>
+    <message>
+      <source>Modificado · Sin preparar</source>
+      <translation>Modified · Unstaged</translation>
     </message>
   </context>
   <context>
@@ -3880,7 +3974,27 @@ This incorporation modifies the global Master and may affect other References.</
       <source>sin resultados confirmados</source>
       <translation>no confirmed results</translation>
     </message>
-</context>
+    <message>
+      <source>Sync</source>
+      <translation>Sync</translation>
+    </message>
+    <message>
+      <source>Sin autorización</source>
+      <translation>Not authorized</translation>
+    </message>
+    <message>
+      <source>Indeterminar</source>
+      <translation>Mark indeterminate</translation>
+    </message>
+    <message>
+      <source>Excluir</source>
+      <translation>Exclude</translation>
+    </message>
+    <message>
+      <source>No hay operaciones planificables con el estado actual.</source>
+      <translation>There are no plannable operations in the current state.</translation>
+    </message>
+  </context>
   <context>
     <name>Gipler.CLI</name>
     <message>
@@ -4444,6 +4558,18 @@ This incorporation modifies the global Master and may affect other References.</
     <message>
       <source>No se pudo abrir el espacio de trabajo</source>
       <translation>Could not open workspace</translation>
+    </message>
+    <message>
+      <source>El espacio de trabajo no se pudo preparar:
+
+La preparación terminó sin resultado.
+
+Se mantiene el espacio actual.</source>
+      <translation>The workspace could not be prepared:
+
+The preparation finished without a result.
+
+The current workspace is kept.</translation>
     </message>
     <message>
       <source>Espacio de trabajo no disponible</source>
@@ -5651,6 +5777,74 @@ The action may modify files in the workspace.</translation>
     <message>
       <source>La reconciliación requiere el motor de operaciones.</source>
       <translation>Reconciliation requires the operations engine.</translation>
+    </message>
+    <message>
+      <source>Raíces actuales: maestro %1 · referencia %2</source>
+      <translation>Current roots: master %1 · reference %2</translation>
+    </message>
+    <message>
+      <source>Raíces de la ejecución: maestro %1 · referencia %2</source>
+      <translation>Roots recorded by the execution: master %1 · reference %2</translation>
+    </message>
+    <message>
+      <source>Procedencia verificada: las raíces coinciden con la ejecución registrada.</source>
+      <translation>Provenance verified: roots match the recorded execution.</translation>
+    </message>
+    <message>
+      <source>Procedencia NO verificada: </source>
+      <translation>Provenance NOT verified: </translation>
+    </message>
+    <message>
+      <source>sin evidencia</source>
+      <translation>no evidence</translation>
+    </message>
+    <message>
+      <source>Identidad física de las raíces (dispositivo/inodo): no registrada en la ejecución.</source>
+      <translation>Physical root identity (device/inode): not recorded by the execution.</translation>
+    </message>
+    <message>
+      <source> · informativa</source>
+      <translation> · informational</translation>
+    </message>
+    <message>
+      <source> · recuperable</source>
+      <translation> · recoverable</translation>
+    </message>
+    <message>
+      <source>Recuperar ejecución…</source>
+      <translation>Recover execution…</translation>
+    </message>
+    <message>
+      <source>Recuperar ejecución</source>
+      <translation>Recover execution</translation>
+    </message>
+    <message>
+      <source>¿Marcar la ejecución %1 como pendiente de reconciliación? Su propietario registrado ya no está activo.</source>
+      <translation>Mark execution %1 as pending reconciliation? Its recorded owner is no longer active.</translation>
+    </message>
+    <message>
+      <source>Seleccione una ejecución recuperable.</source>
+      <translation>Select a recoverable execution.</translation>
+    </message>
+    <message>
+      <source>No se pudo recuperar la ejecución: </source>
+      <translation>Could not recover the execution: </translation>
+    </message>
+    <message>
+      <source>Ejecución %1 marcada como pendiente de reconciliación.</source>
+      <translation>Execution %1 marked as pending reconciliation.</translation>
+    </message>
+    <message>
+      <source>Recuperable: </source>
+      <translation>Recoverable: </translation>
+    </message>
+    <message>
+      <source>No verificable: </source>
+      <translation>Not verifiable: </translation>
+    </message>
+    <message>
+      <source>Esta acción es informativa; no se ejecuta.</source>
+      <translation>This action is informational; it is not executed.</translation>
     </message>
   </context>
 </TS>

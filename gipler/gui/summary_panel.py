@@ -1,6 +1,6 @@
 """Panel de resumen (pestaña Inicio).
 
-Dos columnas: izquierda (lista interactiva de archivos relevantes con
+Dos columnas: izquierda (árbol interactivo de archivos relevantes con
 colores semánticos y casillas de SelectionController) y derecha (estado
 de comparación, archivos seleccionados y estado de copia agrupado).
 """
@@ -8,15 +8,31 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSize, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QModelIndex,
+    QPoint,
+    QSize,
+    QSignalBlocker,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QPainter,
+    QPalette,
+    QStandardItem,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFrame,
     QGridLayout,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QComboBox,
     QPushButton,
@@ -24,6 +40,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpacerItem,
     QSplitter,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
@@ -38,10 +55,21 @@ from gipler.classification import (
 )
 from gipler.gui import icons
 from gipler.gui.activity import AnalysisBusyWidget
-from gipler.gui.styles import TOOLBAR_COMBO_WIDTH
+from gipler.gui.styles import TOOLBAR_COMBO_WIDTH, make_label_control_pair
 from gipler.gui.filter_combo import FilterComboBox
 from gipler.gui.git_bar import ElidedLabel
-from gipler.gui.navbutton import ComparisonContextLabel
+from gipler.gui.file_area import (
+    AREA_MARGINS,
+    AREA_SPACING,
+    FILE_NAME_ROLE,
+    IDENTITY_BACKGROUND_HEIGHT,
+    IDENTITY_HEIGHT,
+    IDENTITY_INNER_PADDING,
+    PAGE_CONTENT_MARGINS,
+    FileArea,
+    row_padding,
+)
+from gipler.gui.navbutton import ComparisonContextLabel, PageSelector
 from gipler.gui.selected_file_presentation import render_selected_file
 from gipler.report import entry_origin, tooltip_text
 from gipler.gui.home_modes import (
@@ -52,7 +80,6 @@ from gipler.gui.home_modes import (
     SYNC_MODE_ROLE,
     ContextualItemDelegate,
 )
-from gipler.gui.temporal_indicator import CheckableItemDelegate
 from gipler.selection import row_ref_for, selection_key_for
 
 
@@ -90,6 +117,84 @@ ENGINE_COPY_COUNTER_LABELS = {
     "atributos": "Requieren autorización",
     "autorizacion": "Bloqueadas o no elegibles",
 }
+
+
+class HomeFileItem(QStandardItem):
+    def __init__(self, text: str = "") -> None:
+        super().__init__(text)
+        self.setEditable(False)
+
+
+class HomeFileTreeView(QTreeView):
+    """Flat Home tree view with item-oriented signals used by Home actions."""
+
+    itemDoubleClicked = Signal(object)
+    currentItemChanged = Signal(object, object)
+    itemChanged = Signal(object)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.file_model = QStandardItemModel(self)
+        self.file_model.setColumnCount(1)
+        self.setModel(self.file_model)
+        self.setHeaderHidden(True)
+        self.header().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.doubleClicked.connect(self._relay_double_click)
+        self.selectionModel().currentChanged.connect(
+            self._relay_current_item_changed
+        )
+        self.file_model.itemChanged.connect(self._relay_item_changed)
+
+    def _relay_double_click(self, index: QModelIndex) -> None:
+        self.itemDoubleClicked.emit(self.file_model.itemFromIndex(index))
+
+    def _relay_current_item_changed(
+        self, current: QModelIndex, previous: QModelIndex
+    ) -> None:
+        self.currentItemChanged.emit(
+            self.file_model.itemFromIndex(current) if current.isValid() else None,
+            self.file_model.itemFromIndex(previous)
+            if previous.isValid()
+            else None,
+        )
+
+    def _relay_item_changed(self, item: QStandardItem) -> None:
+        self.itemChanged.emit(item)
+
+    def count(self) -> int:
+        return self.file_model.rowCount()
+
+    def item(self, row: int) -> QStandardItem | None:
+        return self.file_model.item(row, 0)
+
+    def currentItem(self) -> QStandardItem | None:
+        index = self.currentIndex()
+        return self.file_model.itemFromIndex(index) if index.isValid() else None
+
+    def setCurrentItem(self, item: QStandardItem | None) -> None:
+        if item is None:
+            self.clearSelection()
+            self.setCurrentIndex(QModelIndex())
+            return
+        self.setCurrentIndex(item.index())
+
+    def addItem(self, item: QStandardItem) -> None:
+        item.setEditable(False)
+        self.file_model.appendRow(item)
+
+    def clear(self) -> None:
+        self.file_model.clear()
+        self.file_model.setColumnCount(1)
+
+    def itemAt(self, pos: QPoint) -> QStandardItem | None:
+        index = self.indexAt(pos)
+        return self.file_model.itemFromIndex(index) if index.isValid() else None
+
+    def visualItemRect(self, item: QStandardItem):
+        return self.visualRect(item.index())
 
 
 class MetricLabel(QLabel):
@@ -169,6 +274,8 @@ class SummaryPanel(QFrame):
     discard_requested = Signal(object)
     plan_operations_requested = Signal()
     select_all_requested = Signal()
+    select_indeterminate_requested = Signal()
+    select_exclude_requested = Signal()
     deselect_all_requested = Signal()
     sync_authorize_requested = Signal()
     sync_exit_requested = Signal()
@@ -192,6 +299,8 @@ class SummaryPanel(QFrame):
         self._sync_running = False
         self._plan_running = False
         self._plan_result_states: dict[str, str] = {}
+        # Acción original de cada operación para poder restablecerla.
+        self._plan_original_kinds: dict[str, str] = {}
         self._plan_result_identities: dict[tuple[object, ...], str] = {}
         self._selected_row = None
         self._selected_dev_meta: dict = {}
@@ -215,11 +324,13 @@ class SummaryPanel(QFrame):
         )
         file_info_policy.setHeightForWidth(True)
         self.file_info.setSizePolicy(file_info_policy)
-        self.list = QListWidget()
+        self.list = HomeFileTreeView()
         self.checkable_delegate = ContextualItemDelegate(self.list)
         self.list.setItemDelegate(self.checkable_delegate)
         self.checkable_delegate.bind_view(self.list)
-        self.list.setSelectionMode(QListWidget.SingleSelection)
+        self.list.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._open_menu)
         self.list.itemDoubleClicked.connect(self._on_item_double)
@@ -241,10 +352,10 @@ class SummaryPanel(QFrame):
         self._selection_tools_available = True
         self._home_mode = "HOME"
         self._sync_proposal = None
-        self._sync_items: dict[str, QListWidgetItem] = {}
+        self._sync_items: dict[str, HomeFileItem] = {}
         self._sync_snapshot = None
         self._plan_view = None
-        self._plan_items: dict[str, QListWidgetItem] = {}
+        self._plan_items: dict[str, HomeFileItem] = {}
         self._plan_selected_ids: set[str] = set()
         self._plan_snapshot = None
 
@@ -254,8 +365,8 @@ class SummaryPanel(QFrame):
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(12, 0, 12, 12)
-        left_layout.setSpacing(10)
+        left_layout.setContentsMargins(*AREA_MARGINS)
+        left_layout.setSpacing(AREA_SPACING)
 
         self.repository_selector = QComboBox()
         self.repository_selector.currentIndexChanged.connect(self._on_repository_changed)
@@ -293,30 +404,29 @@ class SummaryPanel(QFrame):
         repository_label.setAccessibleName(_home_text("Etiqueta de repositorio"))
         repository_label.setObjectName("contextLabel")
         self.repository_selector.setAccessibleName(_home_text("Directorio de referencia de Inicio"))
-        context_layout.addWidget(repository_label)
-        context_layout.addWidget(self.repository_selector)
+        context_layout.addWidget(make_label_control_pair(
+            repository_label, self.repository_selector, context
+        ))
         view_label = QLabel(_home_text("Vista"))
         view_label.setBuddy(self.view_selector)
         view_label.setAccessibleName(_home_text("Etiqueta de tipo de vista"))
         view_label.setObjectName("contextLabel")
         self.view_selector.setAccessibleName(_home_text("Tipo de vista de Inicio"))
-        context_layout.addWidget(view_label)
-        context_layout.addWidget(self.view_selector)
-        self.btn_inspection = QPushButton(_home_text("Diferencias"))
-        self.btn_inspection.setObjectName("inspectionAccessButton")
+        context_layout.addWidget(make_label_control_pair(
+            view_label, self.view_selector, context
+        ))
+        self.page_selector = PageSelector()
+        # Alias de compatibilidad con la presentación previa.
+        self.btn_inspection = self.page_selector.option_button("diferencias")
         self.btn_inspection.setAccessibleName(
             _home_text("Abrir el espacio de inspección de Diferencias")
         )
         self.btn_inspection.setToolTip(
             _home_text("Abrir el espacio de inspección de Diferencias")
         )
-        self.btn_inspection.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_inspection.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.btn_inspection.setFixedWidth(96)
-        self.btn_inspection.clicked.connect(
-            lambda _checked=False: self.inspection_requested.emit()
-        )
-        context_layout.addWidget(self.btn_inspection, 0, Qt.AlignVCenter)
+        # El selector Inicio/Diferencias va tras el botón de espacio de
+        # trabajo, que set_toolbar_action inserta en la posición 0.
+        context_layout.insertWidget(0, self.page_selector, 0, Qt.AlignVCenter)
         context_layout.addStretch(1)
         self.selectors = context
         self.context_layout = context_layout
@@ -408,7 +518,8 @@ class SummaryPanel(QFrame):
         self.selection_tools.setObjectName("selectionTools")
         self.selection_tools.setFixedHeight(22)
         selection_tools_layout = QHBoxLayout(self.selection_tools)
-        selection_tools_layout.setContentsMargins(0, 0, 0, 0)
+        # Mismo margen derecho que el toolbar inferior al que acompaña.
+        selection_tools_layout.setContentsMargins(0, 0, 12, 0)
         selection_tools_layout.setSpacing(8)
         selection_tools_layout.addStretch(1)
         self.btn_select_all = QPushButton(_home_text("Seleccionar todo"))
@@ -429,6 +540,28 @@ class SummaryPanel(QFrame):
         self.btn_deselect_all.clicked.connect(
             lambda _checked=False: self.deselect_all_requested.emit()
         )
+        self.btn_select_indeterminate = QPushButton(
+            _home_text("Seleccionar para indeterminar")
+        )
+        self.btn_select_indeterminate.setObjectName("selectionToolButton")
+        self.btn_select_indeterminate.setFlat(True)
+        self.btn_select_indeterminate.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.btn_select_indeterminate.setVisible(False)
+        self.btn_select_indeterminate.clicked.connect(
+            lambda _checked=False: self.select_indeterminate_requested.emit()
+        )
+        self.btn_select_exclude = QPushButton(
+            _home_text("Seleccionar para excluir")
+        )
+        self.btn_select_exclude.setObjectName("selectionToolButton")
+        self.btn_select_exclude.setFlat(True)
+        self.btn_select_exclude.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select_exclude.setVisible(False)
+        self.btn_select_exclude.clicked.connect(
+            lambda _checked=False: self.select_exclude_requested.emit()
+        )
         self.btn_plan_authorize = QPushButton(
             _copy_text("Autorizar seleccionadas")
         )
@@ -441,56 +574,73 @@ class SummaryPanel(QFrame):
         )
         selection_tools_layout.addWidget(self.btn_select_all, 0, Qt.AlignVCenter)
         selection_tools_layout.addWidget(
+            self.btn_select_indeterminate, 0, Qt.AlignVCenter
+        )
+        selection_tools_layout.addWidget(
+            self.btn_select_exclude, 0, Qt.AlignVCenter
+        )
+        selection_tools_layout.addWidget(
             self.btn_plan_authorize, 0, Qt.AlignVCenter
         )
         selection_tools_layout.addWidget(
             self.selection_tools_separator, 0, Qt.AlignVCenter
         )
         selection_tools_layout.addWidget(self.btn_deselect_all, 0, Qt.AlignVCenter)
-        left_layout.addWidget(self.selection_tools)
-        left_layout.addWidget(self.list, 1)
         left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(14, 6, 14, 14)
+        # Margen inferior reducido: el bloque de botones queda más próximo al
+        # pie sin mover los controles superiores (el espacio lo absorbe la
+        # sección de detalle, que es la elástica).
+        right_layout.setContentsMargins(14, 6, 14, 6)
         right_layout.setSpacing(12)
 
         self._right_layout = right_layout
         self._all_in_order = False
         self._details_hidden = False
         self._all_order_action_state: dict[QPushButton, bool] | None = None
-        self.workspace_identity_row = QWidget(right)
-        identity_row_layout = QHBoxLayout(self.workspace_identity_row)
-        identity_row_layout.setContentsMargins(0, 0, 0, 0)
-        identity_row_layout.setSpacing(8)
+        self.workspace_identity_widget = QWidget(self)
+        identity_layout = QHBoxLayout(self.workspace_identity_widget)
+        identity_layout.setContentsMargins(0, 0, 0, 0)
+        identity_layout.setSpacing(0)
         self.workspace_identity_label = ComparisonContextLabel(
-            self.workspace_identity_row,
+            self.workspace_identity_widget,
             alignment=Qt.AlignmentFlag.AlignLeft,
-            horizontal_padding=14,
+            horizontal_padding=IDENTITY_INNER_PADDING,
             trailing_padding=0,
         )
-        self.workspace_identity_label.setSizePolicy(
-            QSizePolicy.Maximum, QSizePolicy.Fixed
+        self.workspace_identity_label.setFixedHeight(IDENTITY_HEIGHT)
+        self.workspace_identity_label.BACKGROUND_HEIGHT = (
+            IDENTITY_BACKGROUND_HEIGHT
         )
-        self.workspace_identity_action_host = QWidget(self.workspace_identity_row)
-        self.workspace_identity_action_host.setSizePolicy(
-            QSizePolicy.Fixed, QSizePolicy.Fixed
+        identity_layout.addWidget(
+            self.workspace_identity_label, 0, Qt.AlignmentFlag.AlignVCenter
         )
-        self.workspace_identity_action_layout = QHBoxLayout(
-            self.workspace_identity_action_host
+        self.file_area = FileArea(
+            self.workspace_identity_widget,
+            self.list,
+            left,
+            headers=(_home_text("Nombre"), _home_text("Advertencias")),
         )
-        self.workspace_identity_action_layout.setContentsMargins(0, 0, 0, 0)
-        self.workspace_identity_action_layout.setSpacing(0)
-        identity_row_layout.addWidget(
-            self.workspace_identity_label, 0, Qt.AlignVCenter
+        self.workspace_identity_row = self.file_area.identity_row
+        self.workspace_identity_action_host = (
+            self.file_area.context_action_host
         )
-        identity_row_layout.addWidget(
-            self.workspace_identity_action_host, 0, Qt.AlignVCenter
+        self.workspace_identity_action_layout = (
+            self.file_area.context_action_layout
         )
-        identity_row_layout.addStretch(1)
-        right_layout.addWidget(self.workspace_identity_row)
-        right_layout.addSpacing(10)
+        self.list_header = self.file_area.header
+        self.list_header_name = self.list_header.labels[
+            _home_text("Nombre")
+        ]
+        self.list_header_warnings = self.list_header.labels[
+            _home_text("Advertencias")
+        ]
+        self.list_header_divider = self.file_area.header_divider
+        self.list_header_area = self.file_area.content_host
+        self.top_area = self.file_area
+        left_layout.insertWidget(0, self.file_area)
 
         status_section = QFrame()
         status_section.setObjectName("statusSection")
@@ -661,7 +811,7 @@ class SummaryPanel(QFrame):
         self._panel_splitter = split
         content = QWidget()
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(21, 8, 21, 9)
+        content_layout.setContentsMargins(*PAGE_CONTENT_MARGINS)
         content_layout.setSpacing(0)
         content_layout.addWidget(split)
         outer = QVBoxLayout(self)
@@ -683,7 +833,13 @@ class SummaryPanel(QFrame):
         self.mode_status_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-        mode_layout.addWidget(self.mode_status_label, 1)
+        # La etiqueta de modo no se muestra: las barras operativas contienen
+        # únicamente sus botones. Se conserva el objeto (oculto y fuera del
+        # layout) para los mensajes internos de estado, sin reservar espacio.
+        self.mode_status_label.setVisible(False)
+        # Espaciador expansible antes del grupo de botones: el espacio libre
+        # queda a la izquierda y los controles se agrupan a la derecha.
+        mode_layout.addStretch(1)
         self.sync_mode_controls = QWidget(self.mode_action_bar)
         sync_controls = QHBoxLayout(self.sync_mode_controls)
         sync_controls.setContentsMargins(0, 0, 0, 0)
@@ -732,6 +888,7 @@ class SummaryPanel(QFrame):
             self.plan_execute_requested.emit
         )
         self.plan_exit_button.clicked.connect(self.plan_exit_requested.emit)
+        left_layout.addWidget(self.selection_tools)
         left_layout.addWidget(self.mode_action_bar)
         self._apply_visual_style()
 
@@ -756,13 +913,13 @@ class SummaryPanel(QFrame):
 
     def set_workspace_identity_action(self, widget: QWidget) -> None:
         """Place a contextual action outside the identity background."""
-        layout = self.workspace_identity_action_layout
-        while layout.count():
-            item = layout.takeAt(0)
-            previous = item.widget()
-            if previous is not None and previous is not widget:
-                previous.setVisible(False)
-        layout.addWidget(widget, 0, Qt.AlignVCenter)
+        self.file_area.set_context_action(widget)
+        self.workspace_identity_action_host = (
+            self.file_area.context_action_host
+        )
+        self.workspace_identity_action_layout = (
+            self.file_area.context_action_layout
+        )
 
     def _section_header(self, icon_name: str, title: str) -> QWidget:
         header = QWidget()
@@ -821,10 +978,11 @@ QPushButton#inspectionAccessButton:hover {{ color: {palette['acento']}; border-c
         )
         self.list.setStyleSheet(
             f"""
-QListWidget {{ background: transparent; border: none; outline: none; }}
-QListWidget::item {{ padding: 5px 8px; background: transparent; }}
-QListWidget::item:selected {{ background: {palette['seleccion']}; }}
-QListWidget::item:hover {{ background: {palette['panel2']}; }}
+QTreeView {{ background: transparent; border: none; outline: none; }}
+{row_padding('QTreeView[fileAreaContent="true"]::item')}
+QTreeView::item {{ background: transparent; }}
+QTreeView::item:selected {{ background: {palette['seleccion']}; }}
+QTreeView::item:hover {{ background: {palette['panel2']}; }}
 QSplitter::handle {{ background: {palette['borde']}; }}
 """
         )
@@ -952,13 +1110,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self.empty_state_icon.setVisible(visible)
         self.empty_state_box.setVisible(visible)
         self.list.setVisible(not visible)
-        self.selection_tools.setVisible(
-            bool(
-                not visible
-                and self._selection_tools_available
-                and self._home_mode != "SYNC"
-            )
-        )
+        self._refresh_selection_tools_visibility()
         if visible:
             self._set_assign_box_visible(False)
 
@@ -1112,7 +1264,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             self.empty_state_detail.setVisible(False)
             self.empty_state_icon.setVisible(False)
             self.empty_state_box.setVisible(False)
-            self.selection_tools.setVisible(False)
+            self._refresh_selection_tools_visibility()
             self._set_assign_box_visible(False)
             return
         self.list.setVisible(True)
@@ -1130,13 +1282,11 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
 
     def set_selection_tools_available(self, available: bool) -> None:
         self._selection_tools_available = bool(available)
-        self.selection_tools.setVisible(
-            bool(
-                self._home_mode != "SYNC"
-                and self._selection_tools_available
-                and self.empty_state.isHidden()
-            )
-        )
+        self._refresh_selection_tools_visibility()
+
+    def _refresh_selection_tools_visibility(self) -> None:
+        """La fila de selección múltiple existe sólo en Planificar."""
+        self.selection_tools.setVisible(self._home_mode == "PLAN")
         self._refresh_selection_tool_state()
 
     def set_selected(self, row, dev_m: dict, repo_m: dict) -> None:
@@ -1220,10 +1370,10 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         return destination_name
 
     @staticmethod
-    def _row_for_item(item: QListWidgetItem | None):
+    def _row_for_item(item: HomeFileItem | None):
         return item.data(Qt.UserRole) if item is not None else None
 
-    def _on_item_changed(self, item: QListWidgetItem | None) -> None:
+    def _on_item_changed(self, item: HomeFileItem | None) -> None:
         if item is None:
             return
         if self._home_mode == "PLAN":
@@ -1235,7 +1385,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             return
         self._inspect_classification(self._classification_for_item(item))
 
-    def _inspect_plan_item(self, item: QListWidgetItem) -> None:
+    def _inspect_plan_item(self, item: HomeFileItem) -> None:
         operation_id = str(item.data(CONTEXT_ID_ROLE) or "")
         if self._plan_view is None or not operation_id:
             return
@@ -1265,7 +1415,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             lines.append(_copy_text("Motivo: %1").replace("%1", "; ".join(blockers)))
         self.file_info.setText("\n".join(lines))
 
-    def _on_copy_check_changed(self, item: QListWidgetItem) -> None:
+    def _on_copy_check_changed(self, item: HomeFileItem) -> None:
         if self._syncing_checks:
             return
         if self._home_mode == "PLAN":
@@ -1311,16 +1461,9 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             row = self._row_for_item(item)
             if row is None:
                 continue
-            key = selection_key_for(row)
-            flags = item.flags()
-            if key is not None and key in self._eligible_copy_keys:
-                item.setFlags(flags | Qt.ItemIsUserCheckable)
-                item.setCheckState(
-                    Qt.Checked if key in self._selected_copy_keys else Qt.Unchecked
-                )
-            else:
-                item.setCheckState(Qt.Unchecked)
-                item.setFlags(flags & ~Qt.ItemIsUserCheckable)
+            # En el modo normal no hay casillas: la selección múltiple vive
+            # en Planificar operaciones y en la preparación Git.
+            item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
         del blocker
         self._syncing_checks = False
         self._refresh_counter_values()
@@ -1445,7 +1588,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         if not self._analysis_busy:
             self._render_classifications()
 
-    def _classification_for_item(self, item: QListWidgetItem | None):
+    def _classification_for_item(self, item: HomeFileItem | None):
         if item is None:
             return None
         return item.data(self.CLASSIFICATION_ROLE)
@@ -1640,20 +1783,13 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             for classification in visible:
                 identity = self._classification_identity(classification)
                 row = classification.row
-                key = selection_key_for(row) if row is not None else None
-                widget = QListWidgetItem(classification.path)
-                widget.setData(Qt.UserRole, row)
-                widget.setData(self.CLASSIFICATION_ROLE, classification)
-                flags = widget.flags()
-                if key is not None and key in self._eligible_copy_keys:
-                    widget.setFlags(flags | Qt.ItemIsUserCheckable)
-                    widget.setCheckState(
-                        Qt.Checked
-                        if key in self._selected_copy_keys
-                        else Qt.Unchecked
-                    )
-                else:
-                    widget.setFlags(flags & ~Qt.ItemIsUserCheckable)
+                widget = HomeFileItem(classification.path)
+                widget.setData(row, Qt.UserRole)
+                widget.setData(classification, self.CLASSIFICATION_ROLE)
+                widget.setData(classification.path, FILE_NAME_ROLE)
+                widget.setFlags(
+                    widget.flags() & ~Qt.ItemIsUserCheckable
+                )
                 widget.setToolTip(self._classification_tooltip(classification))
                 color = self._classification_color(classification)
                 if color:
@@ -1743,18 +1879,27 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self._home_mode = "PLAN"
         self._plan_running = False
         self._plan_view = plan
+        # Todas las operaciones se muestran sin verificar: la selección
+        # inicial está vacía y no hereda clics ni casillas previas.
         self._plan_selected_ids.clear()
+        self._plan_original_kinds = {
+            str(operation.operation_id): str(operation.kind)
+            for operation in (getattr(plan, "operations", ()) or ())
+        }
         self.repository_selector.setEnabled(False)
         self.view_selector.setEnabled(False)
         self.btn_sync.setEnabled(False)
         self.btn_plan_operations.setEnabled(False)
-        self.selection_tools.setVisible(True)
+        self._refresh_selection_tools_visibility()
         self.checkable_delegate.set_context_mode("PLAN")
         self.sync_mode_controls.setVisible(False)
         self.plan_mode_controls.setVisible(True)
-        self.btn_select_all.setText(_copy_text("Seleccionar autorizables"))
         self.btn_plan_authorize.setVisible(True)
-        self.btn_deselect_all.setText(_copy_text("Deseleccionar"))
+        self.btn_select_indeterminate.setVisible(True)
+        self.btn_select_exclude.setVisible(True)
+        # Un único toggle sustituye a los dos botones de selección.
+        self.btn_deselect_all.setVisible(False)
+        self.selection_tools_separator.setVisible(False)
         self._render_plan_items(plan)
         self.mode_action_bar.setVisible(True)
         self.mode_status_label.setText(
@@ -1781,9 +1926,15 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self.plan_mode_controls.setVisible(False)
         self.btn_select_all.setText(_home_text("Seleccionar todo"))
         self.btn_plan_authorize.setVisible(False)
+        self.btn_select_indeterminate.setVisible(False)
+        self.btn_select_exclude.setVisible(False)
         self.btn_deselect_all.setText(_home_text("Deseleccionar todo"))
+        self.btn_deselect_all.setVisible(True)
+        self.selection_tools_separator.setVisible(True)
         self.btn_sync.setEnabled(True)
         self.btn_plan_operations.setEnabled(True)
+        self._home_mode = "HOME"
+        self._refresh_selection_tools_visibility()
         self._refresh_selection_tool_state()
         self._plan_snapshot = None
         if identity is not None:
@@ -1799,6 +1950,10 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         if self._home_mode != "PLAN":
             return
         self._plan_view = plan
+        for operation in (getattr(plan, "operations", ()) or ()):
+            self._plan_original_kinds.setdefault(
+                str(operation.operation_id), str(operation.kind)
+            )
         selected = set(self._plan_selected_ids)
         self._render_plan_items(plan)
         self._plan_selected_ids = {
@@ -1859,7 +2014,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
                 continue
             row = self._plan_items.get(operation_id)
             if row is not None:
-                row.setData(CONTEXT_STATE_ROLE, text)
+                row.setData(text, CONTEXT_STATE_ROLE)
 
     def _render_plan_items(self, plan) -> None:
         self.list.clear()
@@ -1867,12 +2022,15 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self._plan_items.clear()
         for operation in getattr(plan, "operations", ()) or ():
             path = str(operation.relative_path)
-            item = QListWidgetItem(path)
-            item.setData(SYNC_MODE_ROLE, "PLAN")
-            item.setData(CONTEXT_ACTION_ROLE, self._sync_action(operation.kind))
-            item.setData(CONTEXT_STATE_ROLE, self._plan_state(operation))
-            item.setData(CONTEXT_REASON_ROLE, "; ".join(operation.blockers or ()))
-            item.setData(CONTEXT_ID_ROLE, operation.operation_id)
+            item = HomeFileItem(path)
+            item.setData(path, FILE_NAME_ROLE)
+            item.setData("PLAN", SYNC_MODE_ROLE)
+            item.setData(self._sync_action(operation.kind), CONTEXT_ACTION_ROLE)
+            item.setData(self._plan_state(operation), CONTEXT_STATE_ROLE)
+            item.setData(
+                "; ".join(operation.blockers or ()), CONTEXT_REASON_ROLE
+            )
+            item.setData(operation.operation_id, CONTEXT_ID_ROLE)
             self._apply_operation_color(item, path)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(
@@ -1897,7 +2055,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             return _copy_text("Rechazada")
         if auth == "STALE":
             return _copy_text("Obsoleta")
-        return _copy_text("Pendiente de autorización")
+        return _copy_text("Sin autorización")
 
     @staticmethod
     def _operation_tooltip(path: str, operation) -> str:
@@ -1907,7 +2065,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             lines.append("; ".join(str(item) for item in blockers))
         return "\n".join(lines)
 
-    def _apply_operation_color(self, item: QListWidgetItem, path: str) -> None:
+    def _apply_operation_color(self, item: HomeFileItem, path: str) -> None:
         for classification in self._classifications:
             if str(getattr(classification, "path", "")) != str(path):
                 continue
@@ -1915,20 +2073,6 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             if color:
                 item.setForeground(QColor(color))
             return
-
-    def set_plan_items_checked(self, checked: bool) -> None:
-        if self._home_mode != "PLAN":
-            return
-        state = Qt.Checked if checked else Qt.Unchecked
-        blocker = QSignalBlocker(self.list)
-        self._plan_selected_ids.clear()
-        for operation_id, item in self._plan_items.items():
-            if item.flags() & Qt.ItemIsUserCheckable:
-                item.setCheckState(state)
-                if checked:
-                    self._plan_selected_ids.add(operation_id)
-        del blocker
-        self._refresh_plan_controls()
 
     def plan_selected_ids(self) -> tuple[str, ...]:
         return tuple(
@@ -1953,9 +2097,75 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         del blocker
         self._refresh_plan_controls()
 
+    def _plan_kind_ids(self, kind_value: str) -> set[str]:
+        view = self._plan_view
+        return {
+            str(operation.operation_id)
+            for operation in (getattr(view, "operations", ()) or ())
+            if str(operation.kind) == kind_value
+            and str(operation.operation_id) in self._plan_items
+        }
+
+    def _replace_plan_selection(self, operation_ids) -> None:
+        """Única escritura de la selección de operaciones del plan."""
+        if self._home_mode != "PLAN":
+            return
+        selected = set(operation_ids or ())
+        blocker = QSignalBlocker(self.list)
+        self._plan_selected_ids = selected
+        for operation_id, item in self._plan_items.items():
+            if item.flags() & Qt.ItemIsUserCheckable:
+                item.setCheckState(
+                    Qt.Checked if operation_id in selected else Qt.Unchecked
+                )
+        del blocker
+        self._refresh_plan_controls()
+
+    def set_plan_items_checked(self, checked: bool) -> None:
+        if self._home_mode != "PLAN":
+            return
+        self._replace_plan_selection(
+            self._plan_eligible_ids() if checked else set()
+        )
+
+    def _plan_eligible_ids(self) -> set[str]:
+        return {
+            operation_id
+            for operation_id, item in self._plan_items.items()
+            if item.flags() & Qt.ItemIsUserCheckable
+        }
+
+    def _update_plan_toggle_label(self) -> None:
+        """El toggle se deriva de la selección real, sin estado propio."""
+        if self._home_mode != "PLAN":
+            return
+        eligible = self._plan_eligible_ids()
+        selected = set(self._plan_selected_ids)
+        self.btn_select_all.setText(
+            _home_text("Deseleccionar todo")
+            if eligible and eligible <= selected
+            else _home_text("Seleccionar todo")
+        )
+
     def _refresh_plan_controls(self) -> None:
         if not hasattr(self, "plan_authorize_button"):
             return
+        self._update_plan_toggle_label()
+        # Disponibilidad independiente según los elementos elegibles reales.
+        self.btn_select_indeterminate.setEnabled(
+            bool(
+                self._plan_kind_ids("COPY_NEW")
+                or self._plan_kind_ids("INDETERMINATE")
+            )
+            and not self._plan_running
+        )
+        self.btn_select_exclude.setEnabled(
+            bool(
+                self._plan_kind_ids("UNDECIDED")
+                or self._plan_kind_ids("EXCLUDE")
+            )
+            and not self._plan_running
+        )
         if self._plan_running:
             self.plan_select_button.setEnabled(False)
             self.plan_authorize_button.setEnabled(False)
@@ -1975,7 +2185,9 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             if operation_id in operations
             and operations[operation_id].authorization_state == "PENDING"
             and not tuple(operations[operation_id].blockers or ())
-            and str(operations[operation_id].kind) in {"COPY_NEW", "REPLACE_MODIFIED"}
+            and str(operations[operation_id].kind) in {
+                "COPY_NEW", "REPLACE_MODIFIED", "INDETERMINATE", "EXCLUDE",
+            }
         ]
         self.plan_select_button.setEnabled(bool(operations))
         self.plan_authorize_button.setEnabled(bool(compatible))
@@ -2037,7 +2249,22 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         }
         for operation_id, item in results.items():
             state = str(item.get("state", "") or "")
-            text = self._plan_result_text(state)
+            kind = str(item.get("kind", "") or "")
+            detail = str(item.get("detail", "") or "")
+            if kind in ("INDETERMINATE", "EXCLUDE"):
+                # Resultado real de pertenencia: aplicada, bloqueada,
+                # obsoleta o fallida con su motivo.
+                text = (
+                    detail
+                    if state == "SUCCEEDED" and detail
+                    else (
+                        f"{self._plan_result_text(state)}: {detail}"
+                        if detail
+                        else self._plan_result_text(state)
+                    )
+                )
+            else:
+                text = self._plan_result_text(state)
             self._plan_result_states[operation_id] = text
             operation = next(
                 (
@@ -2055,7 +2282,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
                 ] = text
             row = self._plan_items.get(operation_id)
             if row is not None:
-                row.setData(CONTEXT_STATE_ROLE, text)
+                row.setData(text, CONTEXT_STATE_ROLE)
         self.list.viewport().update()
 
     def set_plan_cancelling(self) -> None:
@@ -2094,15 +2321,17 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self.view_selector.setEnabled(False)
         self.btn_sync.setEnabled(False)
         self.btn_plan_operations.setEnabled(False)
-        self.selection_tools.setVisible(False)
+        self._refresh_selection_tools_visibility()
+        self._refresh_selection_tool_state()
         self.checkable_delegate.set_context_mode("SYNC")
         self._render_sync_items(proposal)
         self.mode_action_bar.setVisible(True)
         self.mode_status_label.setText(
+            _copy_text("Sync"),
             _copy_text(
                 "Revisión de sincronización: seleccione Autorizar para "
                 "ejecutar las operaciones elegibles."
-            )
+            ),
         )
         self.sync_authorize_button.setEnabled(proposal.batch_count > 0)
         self.sync_exit_button.setEnabled(True)
@@ -2129,9 +2358,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self.sync_exit_button.setEnabled(True)
         self.btn_sync.setEnabled(True)
         self.btn_plan_operations.setEnabled(True)
-        self.selection_tools.setVisible(
-            bool(self._selection_tools_available and self.empty_state.isHidden())
-        )
+        self._refresh_selection_tools_visibility()
         self._refresh_selection_tool_state()
         self._sync_snapshot = None
         if identity is not None:
@@ -2199,7 +2426,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
                 text = _copy_text("Fallida")
             else:
                 text = state or _copy_text("Finalizada")
-            row.setData(CONTEXT_STATE_ROLE, text)
+            row.setData(text, CONTEXT_STATE_ROLE)
         self.list.viewport().update()
 
     def set_sync_status(self, text: str) -> None:
@@ -2224,12 +2451,13 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         blocker = QSignalBlocker(self.list)
         for entry in proposal.entries:
             path = str(entry.relative_path)
-            item = QListWidgetItem(path)
-            item.setData(SYNC_MODE_ROLE, "SYNC")
-            item.setData(CONTEXT_ACTION_ROLE, self._sync_action(entry.kind))
-            item.setData(CONTEXT_STATE_ROLE, self._sync_state(entry))
-            item.setData(CONTEXT_REASON_ROLE, "; ".join(entry.blockers))
-            item.setData(CONTEXT_ID_ROLE, entry.operation_id)
+            item = HomeFileItem(path)
+            item.setData(path, FILE_NAME_ROLE)
+            item.setData("SYNC", SYNC_MODE_ROLE)
+            item.setData(self._sync_action(entry.kind), CONTEXT_ACTION_ROLE)
+            item.setData(self._sync_state(entry), CONTEXT_STATE_ROLE)
+            item.setData("; ".join(entry.blockers), CONTEXT_REASON_ROLE)
+            item.setData(entry.operation_id, CONTEXT_ID_ROLE)
             self._apply_operation_color(item, path)
             # Sincronizar reviews one batch; individual selection belongs
             # to Planificar operaciones.
@@ -2240,21 +2468,22 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
                 self._sync_items[entry.operation_id] = item
         for exclusion in proposal.exclusions:
             path = str(exclusion.relative_path)
-            item = QListWidgetItem(path)
-            item.setData(SYNC_MODE_ROLE, "SYNC")
-            item.setData(CONTEXT_ACTION_ROLE, "—")
-            item.setData(CONTEXT_STATE_ROLE, _copy_text("Excluida"))
-            item.setData(CONTEXT_REASON_ROLE, str(exclusion.reason))
+            item = HomeFileItem(path)
+            item.setData(path, FILE_NAME_ROLE)
+            item.setData("SYNC", SYNC_MODE_ROLE)
+            item.setData("—", CONTEXT_ACTION_ROLE)
+            item.setData(_copy_text("Excluida"), CONTEXT_STATE_ROLE)
+            item.setData(str(exclusion.reason), CONTEXT_REASON_ROLE)
             self._apply_operation_color(item, path)
             item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
             item.setToolTip(f"{path}\n{exclusion.reason}")
             self.list.addItem(item)
         for blocker_text in proposal.plan_blockers:
-            item = QListWidgetItem(_copy_text("Plan"))
-            item.setData(SYNC_MODE_ROLE, "SYNC")
-            item.setData(CONTEXT_ACTION_ROLE, "—")
-            item.setData(CONTEXT_STATE_ROLE, _copy_text("Bloqueada"))
-            item.setData(CONTEXT_REASON_ROLE, str(blocker_text))
+            item = HomeFileItem(_copy_text("Plan"))
+            item.setData("SYNC", SYNC_MODE_ROLE)
+            item.setData("—", CONTEXT_ACTION_ROLE)
+            item.setData(_copy_text("Bloqueada"), CONTEXT_STATE_ROLE)
+            item.setData(str(blocker_text), CONTEXT_REASON_ROLE)
             item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
             item.setToolTip(str(blocker_text))
             self.list.addItem(item)
@@ -2267,6 +2496,9 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             "REPLACE_MODIFIED": _copy_text("Actualizar"),
             "INCORPORATE_NEW": _copy_text("Incorporar"),
             "DELETE": _copy_text("Eliminar"),
+            "INDETERMINATE": _copy_text("Indeterminar"),
+            "EXCLUDE": _copy_text("Excluir"),
+            "UNDECIDED": _copy_text("Pendiente"),
         }.get(str(kind), _copy_text("Operación"))
 
     @staticmethod
@@ -2276,7 +2508,9 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         if entry.execution_class == "SAFE":
             return _copy_text("Listo")
         if entry.execution_class == "REQUIRES_AUTHORIZATION":
-            return _copy_text("Requiere autorización")
+            # La autorización se representa con el botón inferior; la
+            # etiqueta individual era redundante.
+            return ""
         return _copy_text("No elegible")
 
     @staticmethod
@@ -2291,6 +2525,8 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             self.update_from(self._rows, self._ops_cache)
 
     def _on_repository_changed(self, _index: int) -> None:
+        # El panel puede usarse sin la ventana principal: refresca su propia
+        # vista antes de notificar el cambio de referencia.
         self._refresh_current_view()
         reference_id = self.repository_selector.currentData()
         if reference_id:
@@ -2524,7 +2760,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self.list.setCurrentItem(item)
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
-    def context_menu_for(self, item: QListWidgetItem | None) -> QMenu | None:
+    def context_menu_for(self, item: HomeFileItem | None) -> QMenu | None:
         if self._home_mode == "PLAN" and item is not None:
             return self._plan_context_menu(item)
         row = self._row_for_item(item)
@@ -2591,7 +2827,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
             )
         return menu
 
-    def _plan_context_menu(self, item: QListWidgetItem) -> QMenu:
+    def _plan_context_menu(self, item: HomeFileItem) -> QMenu:
         operation_id = str(item.data(CONTEXT_ID_ROLE) or "")
         operation = next(
             (
@@ -2780,7 +3016,7 @@ QPushButton:disabled {{ color: {palette['texto2']}; border-color: {palette['bord
         self._execution_locked = bool(locked)
         self._update_execute_label(self._ops_cache)
 
-    def _on_item_double(self, item: QListWidgetItem) -> None:
+    def _on_item_double(self, item: HomeFileItem) -> None:
         row = self._row_for_item(item)
         if row is not None:
             self.open_requested.emit(row)

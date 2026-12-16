@@ -28,6 +28,17 @@ class PreparePlan:
     workspace_id: str = ""
     analysis_id: str = ""
     direction: str = "MASTER_TO_REFERENCE"
+    # Incluye decisiones de pertenencia (Indeterminar/Excluir) en el plan.
+    membership_actions: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SetOperationAction:
+    """Cambia la acción vigente de una operación existente (misma identidad)."""
+
+    plan_id: str
+    operation_id: str
+    kind: str
 
 
 @dataclass(frozen=True, slots=True)

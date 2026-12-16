@@ -2,21 +2,21 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QStyle,
-    QStyledItemDelegate,
     QStyleOptionViewItem,
 )
 
+from gipler.gui.file_area import FILE_MARKERS_ROLE, FileNameItemDelegate
 from gipler.gui.models.comparison_tree import (
     ABSENCE_INDICATOR_ROLE,
     TEMPORAL_INDICATOR_ROLE,
 )
 
 
-class CheckableItemDelegate(QStyledItemDelegate):
+class CheckableItemDelegate(FileNameItemDelegate):
     """Draw a contextual native checkmark frame for checkable rows."""
 
     def __init__(self, parent=None) -> None:
@@ -239,11 +239,20 @@ class TemporalIndicatorDelegate(CheckableItemDelegate):
         text = style_option.text
         if not text:
             return
+        marker = str(index.data(FILE_MARKERS_ROLE) or "")
+        marker_width = (
+            QFontMetrics(QFont(option.font)).horizontalAdvance(f" {marker}")
+            if marker
+            else 0
+        )
+        available_text_width = max(0, text_rect.width() - marker_width)
         visible_text = style_option.fontMetrics.elidedText(
-            text, style_option.textElideMode, text_rect.width()
+            text, style_option.textElideMode, available_text_width
         )
         text_width = style_option.fontMetrics.horizontalAdvance(visible_text)
-        x = text_rect.left() + min(text_width, text_rect.width()) + self.GAP
+        x = text_rect.left() + min(
+            text_width + marker_width, text_rect.width()
+        ) + self.GAP
         x = min(x, option.rect.right() - self.DIAMETER - 1)
         center_y = text_rect.center().y()
         color = self.indicator_color(

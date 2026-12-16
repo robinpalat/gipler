@@ -959,19 +959,15 @@ class ProfileGuiTests(unittest.TestCase):
         self.assertEqual(window.axis_b_box.currentData(), "todos")
         self.assertTrue(window.axis_a_box.rect().contains(window.filter_button.geometry()))
         self.assertFalse(window.search_edit.isVisible())
-        self.assertTrue(window.visible_counter.isVisible())
+        # El contador ya no ocupa espacio en el toolbar; la etiqueta
+        # dinámica inferior es la que presenta esa información.
+        self.assertFalse(window.visible_counter.isVisible())
         self.assertIn("visibles", window.visible_counter.text())
         self.assertTrue(
             any(
                 label.objectName() == "contextLabel"
                 for label in bar.findChildren(QLabel)
             )
-        )
-        self.assertEqual(
-            window.axis_a_box.mapTo(bar, window.axis_a_box.rect().topLeft()).y(),
-            window.visible_counter.mapTo(
-                bar, window.visible_counter.rect().topLeft()
-            ).y(),
         )
 
         window.search_button.click()

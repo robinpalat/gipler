@@ -60,10 +60,16 @@ class RecoveryActionPlanner:
             explicit=bool(query.master_root and query.reference_root),
             error=incident.context_error,
             missing_context=incident.missing_context,
+            historical_master_root=incident.historical_master_root,
+            historical_reference_root=incident.historical_reference_root,
+            historical_verified=incident.historical_verified,
+            historical_error=incident.historical_error,
+            physical_verified=incident.physical_verified,
         )
         context_available = not incident.context_error and not incident.missing_context
         destructive_context = (
             incident.context_verified
+            and incident.historical_verified
             and context_available
             and context.explicit
         )
@@ -254,11 +260,20 @@ class RecoveryActionPlanner:
                 "an earlier recovery action is incomplete; manual review is required"
             )
         elif not destructive_context:
-            remove_reason = (
-                "destructive actions require explicit caller roots verified "
-                "against the workspace; workspace-derived current roots are "
-                "not sufficient historical proof"
-            )
+            if not incident.historical_verified:
+                remove_reason = (
+                    "destructive actions require the roots recorded by the "
+                    "interrupted execution: "
+                    + (
+                        incident.historical_error
+                        or "historical provenance is not verified"
+                    )
+                )
+            else:
+                remove_reason = (
+                    "destructive actions require explicit caller roots "
+                    "verified against the workspace"
+                )
         elif not artifact_present:
             remove_reason = "associated artifact is missing"
         elif not artifact_ok:
@@ -344,11 +359,20 @@ class RecoveryActionPlanner:
         elif artifact_role != "PREVIOUS_CONTENT":
             restore_reason = "no previous-content artifact is durably associated"
         elif not destructive_context:
-            restore_reason = (
-                "restore requires explicit caller roots verified against the "
-                "workspace; workspace-derived current roots are not sufficient "
-                "historical proof"
-            )
+            if not incident.historical_verified:
+                restore_reason = (
+                    "restore requires the roots recorded by the interrupted "
+                    "execution: "
+                    + (
+                        incident.historical_error
+                        or "historical provenance is not verified"
+                    )
+                )
+            else:
+                restore_reason = (
+                    "restore requires explicit caller roots verified against "
+                    "the workspace"
+                )
         elif not artifact_present:
             restore_reason = "previous-content artifact is missing"
         elif not artifact_ok:
@@ -478,9 +502,32 @@ class RecoveryActionPlanner:
             incident_conditions=incident.conditions,
             preconditions=preconditions,
             risks=risks,
-            uncertainties=incident.uncertainties,
+            uncertainties=tuple(dict.fromkeys((
+                *incident.uncertainties,
+                *(
+                    (
+                        "physical root identity (device/inode) is not "
+                        "recorded in the intent; only path provenance is "
+                        "verified",
+                    )
+                    if (
+                        not incident.physical_verified
+                        and any(
+                            action.action_type in _DESTRUCTIVE_ACTIONS
+                            for action in actions
+                        )
+                    )
+                    else ()
+                ),
+            ))),
             invalidation_conditions=invalidations,
         )
+
+
+_DESTRUCTIVE_ACTIONS = frozenset({
+    RecoveryActionType.REMOVE_STAGING,
+    RecoveryActionType.RESTORE_PREVIOUS_CONTENT,
+})
 
 
 def _identity_matches(expected, observation) -> bool:

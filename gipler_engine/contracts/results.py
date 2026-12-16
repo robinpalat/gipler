@@ -77,6 +77,14 @@ class RecoveryActionType(StrEnum):
     MANUAL_REVIEW = "MANUAL_REVIEW"
 
 
+# Única fuente de acciones de recuperación realmente ejecutables por el
+# executor. El resto son informativas o de revisión manual.
+EXECUTABLE_RECOVERY_ACTIONS = frozenset({
+    RecoveryActionType.REMOVE_STAGING,
+    RecoveryActionType.RESTORE_PREVIOUS_CONTENT,
+})
+
+
 class RecoveryActionCertainty(StrEnum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"

@@ -1,0 +1,244 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="1254"
+   height="1254"
+   viewBox="0 0 1254 1254"
+   version="1.1"
+   id="svg7"
+   sodipodi:docname="gipler_logo_vector.svg"
+   inkscape:export-filename="gipler_logo_vector.png"
+   inkscape:export-xdpi="390"
+   inkscape:export-ydpi="390"
+   inkscape:version="1.4 (e7c3feb100, 2024-10-09)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview7"
+     pagecolor="#505050"
+     bordercolor="#eeeeee"
+     borderopacity="1"
+     inkscape:showpageshadow="0"
+     inkscape:pageopacity="0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="0.45334928"
+     inkscape:cx="-843.72032"
+     inkscape:cy="329.76781"
+     inkscape:window-width="3438"
+     inkscape:window-height="1379"
+     inkscape:window-x="0"
+     inkscape:window-y="36"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg7" />
+  <title
+     id="title1">Gipler — símbolo vectorial</title>
+  <desc
+     id="desc1">Logotipo compuesto por fondo redondeado, dos cheurones oscuros y ocho formas de salpicadura y núcleo en teal.</desc>
+  <defs
+     id="defs7">
+    <linearGradient
+       id="tileGradient"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#f0f0f2"
+         id="stop1" />
+      <stop
+         offset="0.52"
+         stop-color="#f8f8f9"
+         id="stop2" />
+      <stop
+         offset="1"
+         stop-color="#e9eaec"
+         id="stop3" />
+    </linearGradient>
+    <linearGradient
+       id="darkTeal"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#003b43"
+         id="stop4" />
+      <stop
+         offset="1"
+         stop-color="#004b54"
+         id="stop5" />
+    </linearGradient>
+    <linearGradient
+       id="lightTeal"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#438f98"
+         id="stop6" />
+      <stop
+         offset="1"
+         stop-color="#559fa6"
+         id="stop7" />
+    </linearGradient>
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient7"
+       x1="313.73466"
+       y1="598.01808"
+       x2="719.1505"
+       y2="1003.4339"
+       gradientTransform="scale(1.1889027,0.84111169)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient8"
+       x1="718.78022"
+       y1="260.76678"
+       x2="958.37362"
+       y2="500.36018"
+       gradientTransform="scale(1.1143879,0.89735358)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient9"
+       x1="163.97915"
+       y1="973.36767"
+       x2="386.39767"
+       y2="1195.7862"
+       gradientTransform="scale(1.1464872,0.87222951)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient10"
+       x1="909.88379"
+       y1="201.86644"
+       x2="996.76302"
+       y2="288.74566"
+       gradientTransform="scale(0.85175712,1.1740436)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient11"
+       x1="762.07895"
+       y1="317.7781"
+       x2="825.29288"
+       y2="380.99202"
+       gradientTransform="scale(0.8542422,1.1706282)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient12"
+       x1="161.40907"
+       y1="1105.7929"
+       x2="221.10832"
+       y2="1165.4921"
+       gradientTransform="scale(1.3568011,0.73702773)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient13"
+       x1="695.71311"
+       y1="605.24086"
+       x2="744.45734"
+       y2="653.98509"
+       gradientTransform="scale(1.3540064,0.73854895)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#lightTeal"
+       id="linearGradient14"
+       x1="357"
+       y1="985"
+       x2="402"
+       y2="1030"
+       gradientUnits="userSpaceOnUse" />
+  </defs>
+  <g
+     id="fondo">
+    <rect
+       id="placa-redondeada"
+       x="19"
+       y="22"
+       width="1210"
+       height="1207"
+       rx="220"
+       ry="220"
+       fill="url(#tileGradient)" />
+  </g>
+  <g
+     id="cheurones"
+     fill="url(#darkTeal)">
+    <path
+       id="cheuron-1"
+       d="m 790,396 c -31.68554,29.30646 -62.66524,61.31657 -93,92 L 881,674 749,806 v 1 l -89,88 v 2 l 86,87 h 1 l 68,-68 v -1 l 247,-248 -14,-15 -83,-81 -1,-2 z"
+       fill="url(#darkTeal)"
+       sodipodi:nodetypes="cccccccccccccccc" />
+    <path
+       id="cheuron-2"
+       d="M 473.0,346.0 472.0,346.0 308.0,511.0 308.0,512.0 174.0,645.0 290.0,762.0 290.0,763.0 300.0,772.0 378.0,853.0 464.0,940.0 537.0,866.0 552.0,849.0 368.0,664.0 368.0,663.0 347.0,643.0 347.0,641.0 557.0,430.0 Z"
+       fill="url(#darkTeal)" />
+  </g>
+  <path
+     id="teal-1"
+     d="m 687,503 -5,3 -22,19 -4,2 -4,4 -4,2 -10,8 -3,1 -3,3 -3,1 -15,10 -7,3 -2,2 -20,10 h -2 l -10,5 -8,2 -3,2 h -3 l -12,4 -11,1 -1,1 h -18 l -1,-1 -8,-1 -9,-5 -5,-5 -4,-9 v -7 l 1,-1 v -4 l 3,-6 v -2 l 3,-4 2,-5 14,-17 v -2 l -22,14 -33,27 -85,84 191,193 h 1 l 15,-15 12,-10 22,-15 16,-8 h 2 l 3,-2 12,-4 8,-1 1,-1 h 18 l 1,1 6,1 7,4 6,6 4,9 v 12 l -1,1 c -7.61328,21.70823 -12.90014,17.70893 -27.20746,48.937 L 855,674 v -2 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient7)"
+     sodipodi:nodetypes="ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" />
+  <path
+     id="teal-2"
+     d="m 1055,242 -9,-5 -6,-2 h -3 l -1,-1 h -22 l -1,1 h -4 l -1,1 h -3 l -1,1 h -3 l -6,2 -27,13 -17,11 -28,21 -80,68 -27,21 -13.63523,11.94967 c 33.08567,31.88172 65.04935,64.94289 97.38976,97.58473 C 891.40781,435.78825 865.99809,411.67585 880,382 l 6,-8 13,-13 25,-16 4,-1 10,-5 h 2 l 3,-2 9,-3 h 3 l 7,-3 h 3 l 1,-1 h 3 l 1,-1 h 3 l 1,-1 h 3 l 9,-3 h 4 l 1,-1 h 3 l 9,-3 8,-1 18,-6 20,-11 11,-11 6,-11 1,-8 1,-1 v -7 l -1,-1 -1,-7 -3,-6 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient8)"
+     sodipodi:nodetypes="ccccccccccccccccccccccccccccccccccccccccccccccccccccccc" />
+  <path
+     id="teal-3"
+     d="m 443,943 -92,-94 -1,2 v 7 l -1,1 v 3 l -1,1 v 3 l -2,6 -10,18 -13,15 h -1 l -13,12 -13,9 -3,1 -10,7 -20,10 -9,6 -7,3 -20,13 -9,7 -16,16 -6,8 -7,16 -1,10 1,1 1,7 4,6 4,3 8,3 h 16 l 1,-1 h 3 l 6,-2 19,-11 12,-10 10,-10 h 1 l 11,-11 20,-16 15,-10 23,-12 h 2 l 5,-3 h 2 l 3,-2 12,-4 h 3 l 12,-4 9,-1 1,-1 13,-1 1,-1 h 14 l 1,-1 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient9)"
+     sodipodi:nodetypes="cccccccccccccccccccccccccccccccccccccccccccccccccccccccc" />
+  <path
+     id="teal-4"
+     d="m 843,240 -7,-3 h -8 l -1,1 -6,1 -12,7 -12,13 -4,6 -9,20 v 3 l -3,9 v 4 l -1,1 -1,11 -1,1 -2,22 -1,1 1,2 19,-25 13,-13 21,-15 7,-7 h 1 l 6,-7 4,-7 1,-6 1,-1 v -8 l -3,-7 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient10)"
+     sodipodi:nodetypes="cccccccccccccccccccccccccccccc" />
+  <path
+     id="teal-5"
+     d="m 698,375 -7,-3 h -9 l -1,1 h -3 l -8,4 -7,7 -4,8 -2,6 v 4 l -1,1 -1,25 -1,1 v 5 l -1,1 v 4 l -1,1 -1,6 9,-5 24,-17 14,-15 4,-7 3,-9 v -7 l -2,-6 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient11)"
+     sodipodi:nodetypes="cccccccccccccccccccccccccc" />
+  <path
+     id="teal-6"
+     d="m 219,846 3,8 7,5 h 14 l 16,-7 18,-13 13,-6 10,-3 v -1 l -15,-8 h -2 l -6,-3 -7,-1 -1,-1 h -5 l -1,-1 h -12 l -1,1 h -5 l -12,5 -8,7 -4,7 -1,6 -1,1 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient12)"
+     sodipodi:nodetypes="ccccccccccccccccccccccccc" />
+  <path
+     id="teal-7"
+     d="m 1008,458 -2,-5 -3,-3 -6,-3 h -15 l -6,2 -16,9 -12,11 -6,9 1,1 h 15 l 1,1 h 5 l 6,2 h 7 l 1,1 13,-1 7,-3 7,-6 3,-7 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient13)"
+     sodipodi:nodetypes="ccccccccccccccccccccc" />
+  <path
+     id="teal-8"
+     d="m 402,985 -7,1 -12,4 -9,4 -6,4 -9,10 -2,6 v 7 l 1,3 4,4 5,2 h 6 l 6,-2 5,-3 6,-6 5,-8 4,-12 z"
+     fill="url(#lightTeal)"
+     style="fill:url(#linearGradient14)"
+     sodipodi:nodetypes="cccccccccccccccccc" />
+</svg>

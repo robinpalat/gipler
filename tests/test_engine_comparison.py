@@ -280,6 +280,42 @@ def test_e_r_path_is_suppressed_from_comparison_results(tmp_path: Path) -> None:
     assert _by_path(_results(effective)) == {}
 
 
+def test_raw_and_effective_paths_share_the_same_suppressions(
+    tmp_path: Path,
+) -> None:
+    effective = _effective(
+        (
+            _entry("excluded.txt"),
+            _entry("indeterminate.txt"),
+            _entry("same.txt"),
+        ),
+        (_entry("same.txt"),),
+        indeterminate=("indeterminate.txt",),
+        excluded=("excluded.txt",),
+    )
+    service = ComparisonService()
+    raw = service.compare(
+        effective.master_entries,
+        effective.reference_entries,
+        indeterminate_paths=effective.indeterminate_paths,
+        excluded_paths=effective.excluded_paths,
+    )
+    effective_results = service.compare_effective(effective)
+    assert [
+        (r.relative_path.value, r.outcome) for r in raw
+    ] == [
+        (r.relative_path.value, r.outcome) for r in effective_results
+    ]
+    assert {r.relative_path.value for r in raw} == {"same.txt"}
+    # Sin rutas, el camino crudo conserva su comportamiento primitivo.
+    unsuppressed = service.compare(
+        effective.master_entries, effective.reference_entries
+    )
+    assert "excluded.txt" in {
+        r.relative_path.value for r in unsuppressed
+    }
+
+
 def test_i_r_reference_only_path_does_not_create_artificial_missing(tmp_path: Path) -> None:
     effective = _effective(
         (),

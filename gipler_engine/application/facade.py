@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import uuid
@@ -12,7 +13,8 @@ from ..contracts.commands import (
     AuthorizeTreeOperation, CancelTreeOperation, CreateWorkspace,
     DeleteWorkspace, ExecuteRecoveryAction, OpenWorkspace, PreparePlan,
     PrepareTreePlan, RejectOperation, RemoveReference, RestoreReference,
-    RetireReference, StartAnalysis, StartOperation, StartTreeOperation,
+    RetireReference, SetOperationAction, StartAnalysis, StartOperation,
+    StartTreeOperation,
     UpdateMembershipRules, UpdateReference, UpdateReferenceScope,
     UpdateWorkspace,
 )
@@ -23,6 +25,8 @@ from ..contracts.dto import (
 )
 from ..contracts.errors import (
     Blocked,
+    Conflict,
+    EngineError,
     NotFound,
     StaleRevision,
     Unavailable,
@@ -48,6 +52,7 @@ from ..contracts.queries import (
 )
 from ..contracts.read_models import (
     AnalysisResultView, AnalysisStatusView, ComparisonView, EntryPage,
+    ExecutionRecoveryAssessment,
     FindingPage, OperationAuthorizationView, OperationExecutionView,
     OperationPlanView, OperationPreviewView, OperationResultView,
     OperationStatusView, PlannedOperationView, ReconciliationDiagnosisView,
@@ -87,11 +92,7 @@ from ..domain.operations.plan import (
 )
 from ..domain.psr import ReferenceSnapshot
 from .analysis.capture import InventoryCaptureService
-from .analysis.comparison import (
-    ComparisonService,
-    suppress_excluded_results,
-    suppress_indeterminate_results,
-)
+from .analysis.comparison import ComparisonService
 from .analysis.membership import EffectiveInventory
 from .analysis.scope import ScopeProjection, project_reference_scope
 from .scope.initialization import build_reference_scope_initialization
@@ -182,6 +183,52 @@ class _OperationRun:
 _BLOCKING_FILE_EXECUTION_STATES = frozenset({
     "ACTIVE", "CANCELLING", "UNKNOWN", "INTERRUPTED",
 })
+# Únicos estados con takeover posible: el propietario debe estar muerto.
+_RECOVERABLE_FILE_EXECUTION_STATES = frozenset({"ACTIVE", "CANCELLING"})
+# Sistemas de archivos en red: el PID del propietario no sería verificable.
+_NETWORK_FILESYSTEMS = frozenset({
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p",
+    "ceph", "glusterfs", "afs", "davfs", "fuse.davfs2", "lustre",
+})
+
+
+def _journal_filesystem_type(database_path: str) -> str:
+    """Tipo de sistema de archivos del journal ("" si no puede saberse)."""
+    if not database_path or database_path == ":memory:":
+        return ""
+    try:
+        path = os.path.realpath(database_path)
+        with open("/proc/mounts", encoding="utf-8") as handle:
+            best_mount = ""
+            filesystem = ""
+            for line in handle:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mount = parts[1].replace("\\040", " ")
+                if path == mount or path.startswith(mount.rstrip("/") + "/"):
+                    if len(mount) >= len(best_mount):
+                        best_mount = mount
+                        filesystem = parts[2]
+            return filesystem
+    except OSError:
+        return ""
+
+
+def _process_liveness(pid: int):
+    """True vivo, False muerto, None no verificable. Sin timeouts."""
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Existe pero no se puede inspeccionar: se asume vivo.
+        return True
+    except OSError:
+        return None
+    return True
 
 
 @dataclass
@@ -777,6 +824,10 @@ class EngineFacadeService:
         session, workspace_id, reference_id = self._tree_plan_context(command)
         if session.effective is None or session.result is None:
             raise ValidationError("analysis is not ready for tree planning")
+        if session.result.validity is not Validity.COMPLETE:
+            raise ValidationError(
+                "analysis is not complete and cannot authorize operations"
+            )
         if session.result.freshness is Freshness.STALE:
             raise StaleRevision("analysis is stale and cannot authorize operations")
         if session.result.scope_state not in (
@@ -1478,6 +1529,10 @@ class EngineFacadeService:
         session, workspace_id, reference_id = self._plan_context(command)
         if session.effective is None or session.result is None:
             raise ValidationError("analysis is not ready for planning")
+        if session.result.validity is not Validity.COMPLETE:
+            raise ValidationError(
+                "analysis is not complete and cannot authorize operations"
+            )
         if session.result.freshness is Freshness.STALE:
             raise StaleRevision("analysis is stale and cannot authorize operations")
         if session.result.scope_state not in (
@@ -1517,6 +1572,7 @@ class EngineFacadeService:
             direction=direction,
             source_root_path=source_root,
             destination_root_path=destination_root,
+            membership_actions=command.membership_actions,
         )
         if direction is OperationDirection.REFERENCE_TO_MASTER:
             self._validate_incorporation_plan(
@@ -1528,6 +1584,15 @@ class EngineFacadeService:
         if self.planning is None:
             raise NotImplementedError("operation planning is not configured")
         return self._plan_view(self.planning.get_plan(plan_id))
+
+    def set_operation_action(
+        self, command: SetOperationAction
+    ) -> OperationPlanView:
+        """Cambia la acción de una operación pendiente del plan."""
+        if self.planning is None:
+            raise NotImplementedError("operation planning is not configured")
+        plan = self.planning.set_operation_action(command)
+        return self._plan_view(plan)
 
     def authorize_plan(self, command: AuthorizePlan) -> OperationAuthorizationView:
         if self.authorization is None:
@@ -2030,6 +2095,126 @@ class EngineFacadeService:
         if journal is None:
             return ()
         return journal.list_unresolved_file_executions()
+
+    def assess_execution_recovery(
+        self, execution_id: str
+    ) -> ExecutionRecoveryAssessment:
+        """Read-only verdict: recoverable only when the owner is provably dead.
+
+        Uses the recorded process instance (PID) and only trusts the check when
+        the journal lives on local storage. Never uses heartbeat age or a
+        timeout as proof of death.
+        """
+        journal = self._execution_journal()
+        if journal is None:
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                reason="file execution journal is not configured",
+            )
+        try:
+            record = journal.get_file_execution(execution_id)
+        except Exception as exc:  # noqa: BLE001 - read-only diagnosis
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                reason=f"execution is not available: {type(exc).__name__}",
+            )
+        state = str(record.state or "")
+        if state not in _RECOVERABLE_FILE_EXECUTION_STATES:
+            if state in {"UNKNOWN", "INTERRUPTED"}:
+                reason = (
+                    f"state {state} is not recovered automatically; "
+                    "it requires manual review"
+                )
+            else:
+                reason = f"state {state} is not recoverable"
+            return ExecutionRecoveryAssessment(
+                execution_id, state=state, reason=reason
+            )
+        filesystem = _journal_filesystem_type(
+            str(getattr(journal, "database_path", "") or "")
+        )
+        if not filesystem or filesystem in _NETWORK_FILESYSTEMS:
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                state=state,
+                reason=(
+                    "journal storage cannot be verified as local; the owner "
+                    "process cannot be checked safely"
+                ),
+            )
+        try:
+            instance = journal.get_process_instance(
+                record.process_instance_id
+            )
+        except Exception:  # noqa: BLE001 - missing owner evidence
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                state=state,
+                reason="owner process instance is not recorded",
+            )
+        liveness = _process_liveness(int(getattr(instance, "process_id", 0) or 0))
+        if liveness is None:
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                state=state,
+                reason=(
+                    "owner process id is unavailable; liveness cannot be "
+                    "proven"
+                ),
+            )
+        if liveness:
+            return ExecutionRecoveryAssessment(
+                execution_id,
+                state=state,
+                reason="owner process is still active",
+            )
+        return ExecutionRecoveryAssessment(
+            execution_id,
+            state=state,
+            recoverable=True,
+            reason="owner process is no longer active",
+        )
+
+    def recover_abandoned_execution(
+        self, execution_id: str
+    ) -> FileExecutionRecordDTO:
+        """CAS transition of an abandoned execution to reconciliation.
+
+        Only ``ACTIVE``/``CANCELLING`` records whose owner is provably dead are
+        transitioned to ``RECONCILIATION_REQUIRED``. The journal's write
+        transaction revalidates owner and non-terminal state, so exactly one
+        recoverer can win. No files or locks are touched here.
+        """
+        self._ensure_accepting()
+        journal = self._execution_journal()
+        if journal is None:
+            raise Unavailable("file execution journal is not configured")
+        record = journal.get_file_execution(execution_id)
+        if record.state not in _RECOVERABLE_FILE_EXECUTION_STATES:
+            raise Conflict(
+                f"execution is not recoverable in state {record.state}: "
+                f"{execution_id}"
+            )
+        assessment = self.assess_execution_recovery(execution_id)
+        if not assessment.recoverable:
+            raise Blocked(
+                f"execution cannot be recovered: {assessment.reason}",
+                code="EXECUTION_RECOVERY_BLOCKED",
+            )
+        try:
+            return journal.update_file_execution(
+                execution_id,
+                record.process_instance_id,
+                "RECONCILIATION_REQUIRED",
+                message=(
+                    "abandoned execution recovered: owner process is no "
+                    "longer active"
+                ),
+            )
+        except Conflict as exc:
+            raise Conflict(
+                f"execution was already recovered or changed: {execution_id}"
+            ) from exc
 
     def get_operation_status(self, operation_id: str) -> OperationStatusView:
         with self._operation_lock:
@@ -2635,15 +2820,11 @@ class EngineFacadeService:
             comparisons = (
                 ()
                 if effective.validity is CaptureStatus.INVALID
-                else suppress_excluded_results(
-                    suppress_indeterminate_results(
-                        self.comparison.compare(
-                            projection.master_entries,
-                            projection.reference_entries,
-                        ),
-                        effective.indeterminate_paths,
-                    ),
-                    effective.excluded_paths,
+                else self.comparison.compare(
+                    projection.master_entries,
+                    projection.reference_entries,
+                    indeterminate_paths=effective.indeterminate_paths,
+                    excluded_paths=effective.excluded_paths,
                 )
             )
             assembled = self.assembler.analysis_result(
@@ -2695,9 +2876,17 @@ class EngineFacadeService:
                 if getattr(token, "cancelled", False):
                     session.state = TaskState.CANCELLED
                     session.message = "analysis cancelled"
-                else:
+                elif isinstance(exc, EngineError):
+                    # Fallo esperable del contrato: código estable + mensaje.
                     session.state = TaskState.FAILED
-                    session.message = f"{type(exc).__name__}: {exc}"
+                    session.message = f"{exc.code}: {exc}"
+                else:
+                    # Defecto interno: la traza va al registro, no a la UI.
+                    logging.getLogger(__name__).exception(
+                        "unexpected analysis failure: %s", analysis_id
+                    )
+                    session.state = TaskState.FAILED
+                    session.message = "ANALYSIS_INTERNAL_ERROR"
 
     def _pin_psr_snapshot(
         self, workspace_id: str, reference_id: str

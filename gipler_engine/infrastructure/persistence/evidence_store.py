@@ -429,7 +429,12 @@ class SqliteOperationEvidenceStore:
     """Durable operation journal with versioned, transactional schema setup."""
 
     def __init__(self, database_path: str) -> None:
-        self.database_path = database_path or ":memory:"
+        if not database_path:
+            raise ValueError(
+                "evidence database path is required; pass ':memory:' "
+                "explicitly for a non-durable journal"
+            )
+        self.database_path = database_path
         if self.database_path != ":memory:":
             parent = os.path.dirname(os.path.abspath(self.database_path))
             os.makedirs(parent, exist_ok=True)

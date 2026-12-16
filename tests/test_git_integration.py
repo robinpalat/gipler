@@ -251,14 +251,14 @@ class GitStatusTests(unittest.TestCase):
         self.assertEqual(files["conflict.txt"].statuses, frozenset({"conflicts"}))
         self.assertEqual(files["clean.txt"].status_label, "Tracked sin cambios")
         self.assertEqual(
-            files["modified.txt"].status_label, "Modificado sin preparar"
+            files["modified.txt"].status_label, "Modificado · Sin preparar"
         )
-        self.assertEqual(files["staged.txt"].status_label, "Preparado")
+        self.assertEqual(files["staged.txt"].status_label, "Modificado · Preparado")
         self.assertEqual(
             files["both.txt"].status_label,
-            "Preparado y modificado sin preparar",
+            "Preparado + cambios pendientes",
         )
-        self.assertEqual(files["untracked.txt"].status_label, "Nuevo sin preparar")
+        self.assertEqual(files["untracked.txt"].status_label, "Nuevo · Sin seguimiento")
         self.assertEqual(files["ignored.txt"].status_label, "Ignorado")
         self.assertEqual(files["conflict.txt"].status_label, "Conflicto")
 
@@ -1171,9 +1171,9 @@ class GitWindowIntegrationTests(unittest.TestCase):
         self.assertFalse(window.git_bar_stack.isVisible())
         self.assertFalse(bar.isVisible())
         self.assertEqual(bar.repository, os.path.realpath(self.repo))
-        self.assertIs(window.git_bar_stack.parent(), window.filter_bar)
+        self.assertIs(window.git_bar_stack.parent(), window.git_toolbar)
         self.assertGreaterEqual(
-            window.filter_bar.layout().indexOf(window.git_bar_stack), 0
+            window.git_toolbar.layout().indexOf(window.git_bar_stack), 0
         )
         self.assertIs(bar.parent(), window.git_bar_stack)
         self.assertEqual(window.dest_panel.title_label.full_text(), "repo")

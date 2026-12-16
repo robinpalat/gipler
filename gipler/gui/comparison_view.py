@@ -28,9 +28,9 @@ from gipler.gui.models.comparison_tree import (
     TEMPORAL_INDICATOR_ROLE,
     TEMPORAL_TOOLTIP,
 )
+from gipler.gui.file_area import AREA_MARGINS, FileArea
 from gipler.gui.models.filter_model import FilterModel
 from gipler.gui.temporal_indicator import (
-    CheckableItemDelegate,
     TemporalIndicatorDelegate,
 )
 from gipler.report import entry_origin
@@ -244,11 +244,10 @@ class ComparisonPanel(QWidget):
         self.tree.customContextMenuRequested.connect(self._open_context_menu)
         self.temporal_indicator_delegate = None
         self.checkable_delegate = None
-        if self.is_master:
-            self.checkable_delegate = CheckableItemDelegate(self.tree)
-            self.checkable_delegate.bind_view(self.tree)
-            self.tree.setItemDelegateForColumn(0, self.checkable_delegate)
-        else:
+        self.tree.setObjectName(
+            "masterTree" if self.is_master else "referenceTree"
+        )
+        if not self.is_master:
             self.temporal_indicator_delegate = TemporalIndicatorDelegate(
                 self.tree
             )
@@ -307,24 +306,6 @@ class ComparisonPanel(QWidget):
         content_layout.addWidget(self.tree, 1)
         content_layout.addWidget(self.empty_host, 1)
         content_layout.addWidget(self.busy_widget, 1)
-        self.header_row = QWidget(self)
-        header_row_layout = QHBoxLayout(self.header_row)
-        header_row_layout.setContentsMargins(0, 0, 0, 0)
-        header_row_layout.setSpacing(8)
-        header_row_layout.addWidget(
-            self.directory_header, 0, Qt.AlignVCenter
-        )
-        self.header_action_host = QWidget(self.header_row)
-        self.header_action_host.setSizePolicy(
-            QSizePolicy.Fixed, QSizePolicy.Fixed
-        )
-        self.header_action_layout = QHBoxLayout(self.header_action_host)
-        self.header_action_layout.setContentsMargins(0, 0, 0, 0)
-        self.header_action_layout.setSpacing(0)
-        header_row_layout.addWidget(
-            self.header_action_host, 0, Qt.AlignVCenter
-        )
-        header_row_layout.addStretch(1)
         self._header_action = None
         self.alternate_host = QWidget(self)
         self.alternate_host.setSizePolicy(
@@ -335,23 +316,63 @@ class ComparisonPanel(QWidget):
         self.alternate_layout.setSpacing(0)
         self.alternate_host.setVisible(False)
         self._alternate_widget = None
+        self.file_area = FileArea(
+            self.directory_header,
+            self.content,
+            self,
+            file_view=self.tree,
+            native_header=self.tree.header(),
+        )
+        self.header_row = self.file_area.identity_row
+        self.header_action_host = self.file_area.context_action_host
+        self.header_action_layout = self.file_area.context_action_layout
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 9, 12, 9)
-        layout.addWidget(self.header_row, 0)
-        layout.addWidget(self.content, 1)
-        layout.addWidget(self.alternate_host, 1)
+        layout.setContentsMargins(*AREA_MARGINS)
+        layout.setSpacing(0)
+        layout.addWidget(self.file_area, 1)
+
+    def set_commit_bar_action(self, widget: QWidget | None) -> None:
+        """Host a contextual action row at the right side of the select-all row.
+
+        The row keeps the checkbox on the left; the widget is added after the
+        flexible space so it stays grouped on the right. A hidden widget does
+        not reserve horizontal space.
+        """
+        if widget is self._commit_bar_action:
+            return
+        layout = self.commit_bar.layout()
+        if self._commit_bar_action is not None:
+            layout.removeWidget(self._commit_bar_action)
+            self._commit_bar_action.setVisible(False)
+        self._commit_bar_action = widget
+        if widget is not None:
+            layout.addWidget(widget, 0)
 
     def _build_commit_controls(self) -> None:
         self.commit_bar = QWidget()
         self.commit_bar.setFixedHeight(34)
         commit_layout = QHBoxLayout(self.commit_bar)
         commit_layout.setContentsMargins(0, 0, 0, 0)
-        self.select_all_commit = QCheckBox(_compare_text("Seleccionar todos"))
+        self.select_all_commit = QCheckBox(_compare_text("Seleccionar todo"))
         self.select_all_commit.setTristate(True)
-        self.commit_count_label = QLabel("")
+        self.select_all_commit.setObjectName("selectionToolButton")
+        self.select_all_commit.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Mismo lenguaje visual que los controles de selección de Inicio:
+        # sólo texto, sin apariencia de casilla verificadora.
+        from gipler.gui.styles import palette
+
+        colors = palette()
+        self.select_all_commit.setStyleSheet(
+            "QCheckBox { background: transparent; "
+            f"color: {colors['texto2']}; border: none; "
+            "padding: 1px 3px; font-size: 11px; font-weight: 500; } "
+            f"QCheckBox:hover {{ color: {colors['acento']}; }} "
+            f"QCheckBox:disabled {{ color: {colors['borde']}; }} "
+            "QCheckBox::indicator { width: 0px; height: 0px; }"
+        )
         commit_layout.addWidget(self.select_all_commit)
-        commit_layout.addWidget(self.commit_count_label)
         commit_layout.addStretch(1)
+        self._commit_bar_action = None
         self.commit_bar.setVisible(False)
 
         self.select_all_commit.stateChanged.connect(
@@ -361,13 +382,18 @@ class ComparisonPanel(QWidget):
     def set_commit_mode(self, enabled: bool) -> None:
         self.commit_bar.setVisible(enabled)
 
-    def set_commit_count(self, text: str) -> None:
-        self.commit_count_label.setText(text)
-
     def set_select_all_state(
         self, visible_eligible: set[str], selected: set[str]
     ) -> None:
         self.select_all_commit.setEnabled(bool(visible_eligible))
+        # La etiqueta deriva del mismo modelo: no hay estado booleano propio.
+        eligible = set(visible_eligible)
+        chosen = set(selected)
+        self.select_all_commit.setText(
+            _compare_text("Deseleccionar todo")
+            if eligible and eligible <= chosen
+            else _compare_text("Seleccionar todo")
+        )
         self.select_all_commit.blockSignals(True)
         if not visible_eligible:
             self.select_all_commit.setCheckState(Qt.CheckState.Unchecked)
@@ -404,6 +430,7 @@ class ComparisonPanel(QWidget):
         self._alternate_widget = widget
         if widget is None:
             self.alternate_host.setVisible(False)
+            self.file_area.set_content_widget(self.content)
             self.content.setVisible(True)
             if not self._analysis_busy:
                 self.empty_label.setVisible(bool(self._empty_text))
@@ -412,6 +439,7 @@ class ComparisonPanel(QWidget):
                 self.tree.setVisible(not self._empty_text)
             return
         self.alternate_layout.addWidget(widget)
+        self.file_area.set_content_widget(self.alternate_host)
         widget.setVisible(True)
         self.alternate_host.setVisible(True)
         self.content.setVisible(False)
@@ -499,11 +527,13 @@ class ComparisonPanel(QWidget):
         """Place an action beside the directory tag, outside its surface."""
         if self._header_action is widget:
             return
-        if self._header_action is not None:
-            self.header_action_layout.removeWidget(self._header_action)
-            self._header_action.setVisible(False)
         self._header_action = widget
-        self.header_action_layout.addWidget(widget, 0, Qt.AlignVCenter)
+        self.file_area.set_context_action(widget)
+        self.header_action_host = self.file_area.context_action_host
+        self.header_action_layout = self.file_area.context_action_layout
+
+    def set_hierarchy_mode(self, auxiliary: bool) -> None:
+        self.file_area.set_hierarchy_mode(auxiliary)
 
     def set_header_extra(self, widget: QWidget, stretch: int = 2) -> None:
         if self._header_extra is not None:
@@ -513,33 +543,33 @@ class ComparisonPanel(QWidget):
 
     def set_model(self, model) -> None:
         self.tree.setModel(model)
-        if self.checkable_delegate is not None:
-            self.checkable_delegate.bind_model(model)
         if self.temporal_indicator_delegate is not None:
             self.temporal_indicator_delegate.bind_model(model)
         self._apply_widths()
 
     def _apply_widths(self) -> None:
-        """Anchos una vez el modelo existe (QHeaderView los reinicia)."""
+        """Distribución adaptable una vez el modelo existe.
+
+        Name ocupa todo el espacio restante (Stretch) y las columnas
+        auxiliares se ajustan a su contenido y encabezado (ResizeToContents),
+        recalculándose al redimensionar la ventana o mover el splitter.
+        """
         header = self.tree.header()
-        header.setMinimumSectionSize(70)
+        header.setMinimumSectionSize(40)
+        # QTreeView activa stretch de la última sección por defecto, lo que
+        # competía con Stretch y deformaba la distribución.
+        header.setStretchLastSection(False)
         header.setVisible(True)
         if self.is_master:
             self.tree.setColumnHidden(1, True)
-            header.setSectionResizeMode(0, QHeaderView.Interactive)
-            header.setSectionResizeMode(1, QHeaderView.Interactive)
-            header.setSectionResizeMode(2, QHeaderView.Interactive)
-            name_width = max(320, self.tree.viewport().width() - 180)
-            self.tree.setColumnWidth(0, name_width)
-            self.tree.setColumnWidth(2, 160)
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         else:
             self.tree.setColumnHidden(1, False)
-            header.setSectionResizeMode(0, QHeaderView.Interactive)
-            header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-            header.setSectionResizeMode(2, QHeaderView.Interactive)
-            self.tree.setColumnWidth(0, 320)
-            self.tree.setColumnWidth(1, 180)
-            self.tree.setColumnWidth(2, 140)
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
 
     def _resolve(self, index):
         """Ruta relativa resolvida desde el índice proxy (fuente)."""

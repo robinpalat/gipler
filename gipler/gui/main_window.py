@@ -31,11 +31,10 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
-    QStatusBar,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QCoreApplication, QPoint, Qt, QModelIndex, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QModelIndex, QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from gipler.format_distribution import display_extension
 from gipler.git_integration import GitError
@@ -44,7 +43,9 @@ from gipler.gui.error_presentation import show_error, show_git_presentation, sho
 from gipler.gui.activity import ActivityDots
 from gipler.gui.comparison_view import ComparisonPanel
 from gipler.gui.filter_combo import FilterComboBox
+from gipler.gui.file_area import PAGE_CONTENT_MARGINS
 from gipler.gui.identity import application_icon, apply_window_icon
+from gipler.gui.navbutton import PageSelector
 from gipler.gui.models.format_model import FormatExtensionModel, split_distribution
 from gipler.selection import (
     make_selection_key,
@@ -53,14 +54,18 @@ from gipler.selection import (
 )
 from gipler.gui.roles import MASTER, NO_REFERENCE, REFERENCE
 from gipler.gui.summary_panel import SummaryPanel
+from gipler.gui.status_bar import PaddedStatusBar, PanelFooter
 from gipler.gui.post_execution_refresh import PostExecutionRefreshCoordinator
 from gipler.gui.scope_initialization import ReferenceScopeInitializer
 from gipler_engine.domain.membership.evaluator import covers_path
+from gipler_engine.contracts.commands import SetOperationAction
+from gipler_engine.domain.operations.plan import OperationKind
 from gipler_engine.domain.shared.paths import normalize_relative_path
 from gipler.gui.styles import (
     TOOLBAR_COMBO_WIDTH,
     make_context_icon_button,
     make_context_label,
+    make_label_control_pair,
 )
 from gipler.gui.models.comparison_tree import ComparisonTreeModel
 from gipler.gui.models.filter_model import FilterModel, visible_file_count
@@ -138,6 +143,7 @@ _PERMISSION_FILTER_VIEWS = frozenset({
 })
 GIT_AXIS_B = (
     "todos",
+    "pendientes",
     "unstaged_changes",
     "modified_unstaged",
     "staged",
@@ -148,6 +154,7 @@ GIT_AXIS_B = (
 )
 GIT_AXIS_B_LABELS = {
     "todos": "Todos los estados",
+    "pendientes": "Pendientes",
     "unstaged_changes": "Cambios sin preparar",
     "modified_unstaged": "Modificados sin preparar",
     "staged": "Preparados",
@@ -512,6 +519,7 @@ class GiplerWindow(QMainWindow):
         self._profile_admin_pages: dict[str, QWidget] = {}
         self.git_bars = {}
         self._active_git_bar = None
+        self._git_state_dirty = False
         self._view_mode = "todos"
         self._comparison_axis_b = "todos"
         self._format_filter = "todos"
@@ -695,9 +703,21 @@ class GiplerWindow(QMainWindow):
             target = prox.mapFromSource(src_idx)
             if target is None or not target.isValid():
                 continue
-            if selex.currentIndex() != target:
-                selex.setCurrentIndex(target, QItemSelectionModel.SelectionFlag.Current)
-            selex.select(target, QItemSelectionModel.SelectionFlag.Select)
+            # La selección simple representa exclusivamente la fila actual:
+            # se reemplaza la anterior en lugar de acumularla.
+            selected_indexes = selex.selection().indexes()
+            already = (
+                selex.currentIndex() == target
+                and len(selected_indexes) <= 1
+                and (not selected_indexes or selected_indexes[0] == target)
+            )
+            if already:
+                continue
+            selex.setCurrentIndex(
+                target,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Current,
+            )
         row = self._current_row(idx)
         if row is not None:
             self.inicio_panel.inspect_row(row)
@@ -903,7 +923,7 @@ class GiplerWindow(QMainWindow):
         if mode == "git":
             for key in GIT_AXIS_B:
                 self.axis_b_box.addItem(GIT_AXIS_B_LABELS[key], key)
-            selected = self._git_filter or "unstaged_changes"
+            selected = self._git_filter or "pendientes"
         elif mode == "formatos":
             for key in self._format_filter_keys():
                 self.axis_b_box.addItem(
@@ -954,7 +974,7 @@ class GiplerWindow(QMainWindow):
             self._restore_comparison_panel_state(state)
         self.filter_label.setVisible(False)
         self.axis_b_box.setVisible(False)
-        self.context_label.setVisible(True)
+        self.context_label.setVisible(False)
         self._refresh_active_git_bar()
 
     def _capture_comparison_panel_state(self) -> dict:
@@ -1035,6 +1055,10 @@ class GiplerWindow(QMainWindow):
             self.search_edit.setFocus()
         else:
             self.search_edit.clear()
+        # Reactiva la distribución (en el siguiente ciclo, cuando el layout
+        # ya conoce la nueva visibilidad) para que la lupa conserve su
+        # posición al abrir y cerrar el campo.
+        QTimer.singleShot(0, self.filter_bar.layout().activate)
 
     def _git_rows(self, files, destination: str):
         from types import SimpleNamespace
@@ -1066,8 +1090,12 @@ class GiplerWindow(QMainWindow):
         return rows
 
     def _enter_git_view(self) -> bool:
+        # Grid/Git conserva su presentación original.
+        self.dest_panel.set_hierarchy_mode(auxiliary=True)
         root = self._repo_root_for(self._destination)
         if not root or not os.path.lexists(os.path.join(root, ".git")):
+            # Sin vista Git se conserva la indentación compacta.
+            self.dest_panel.set_hierarchy_mode(auxiliary=False)
             self.status.showMessage(
                 _git_text("La referencia activa no es un repositorio Git.")
             )
@@ -1110,8 +1138,13 @@ class GiplerWindow(QMainWindow):
         self.search_edit.setVisible(False)
         self._update_commit_ui()
         self._refresh_active_git_bar()
-        if bar is not None and not bar.controller.busy:
-            bar.refresh_status()
+        if bar is not None:
+            dirty = self._git_state_dirty
+            self._git_state_dirty = False
+            # Si ya hay una consulta en curso sólo se encola cuando el estado
+            # está invalidado por una modificación conocida.
+            if not bar.controller.busy or dirty:
+                bar.refresh_status()
         self.status.showMessage(
             _git_text("Vista Git: repositorio de la referencia activa (solo lectura).")
         )
@@ -1159,10 +1192,10 @@ class GiplerWindow(QMainWindow):
             self.git_tree_model.set_commit_eligible(eligible)
         finally:
             self._git_bulk_update = False
-        self._update_counter()
         self._update_commit_ui()
 
     def _exit_git_view(self) -> None:
+        self._git_context_text = ""
         if self.git_tree_model is not None:
             self._git_filter = self.axis_b_box.currentData()
             self._git_commit_selection = set(
@@ -1189,6 +1222,8 @@ class GiplerWindow(QMainWindow):
         self.git_tree_model = None
         self._git_files = {}
         self._refresh_active_git_bar()
+        self._schedule_splitter_restore()
+        self.dest_panel.set_hierarchy_mode(auxiliary=False)
 
     def _visible_git_paths(self) -> set[str]:
         if self._view_mode != "git" or self.git_tree_model is None:
@@ -1222,11 +1257,6 @@ class GiplerWindow(QMainWindow):
             return
         selected = set(self.git_tree_model.commit_selected)
         visible_eligible = self._visible_eligible_paths()
-        self.dest_panel.set_commit_count(
-            _git_text("Archivos seleccionados: %n", len(selected))
-            if selected
-            else ""
-        )
         bar = self.git_bars.get(self._destination)
         ready = bool(
             bar is not None and bar.available and not bar.controller.busy
@@ -1252,6 +1282,8 @@ class GiplerWindow(QMainWindow):
             bar.set_stage_available(bool(stageable) and not conflicts)
             bar.set_unstage_available(bool(unstageable) and not conflicts)
         self.dest_panel.set_select_all_state(visible_eligible, selected)
+        # El pie de página es la única presentación del contador.
+        self._update_counter()
 
     def _on_commit_selection_changed(self, _paths) -> None:
         if self._git_bulk_update:
@@ -1264,10 +1296,16 @@ class GiplerWindow(QMainWindow):
         visible_eligible = self._visible_eligible_paths()
         self._git_bulk_update = True
         try:
-            if state == 2:  # Qt.Checked
-                self.git_tree_model.add_commit_paths(visible_eligible)
+            # El checkbox es trivalente: el primer clic produce
+            # PartiallyChecked, que también significa «seleccionar todo».
+            if int(state) == int(Qt.CheckState.Unchecked.value):
+                # Deseleccionar todo: ninguna selección puede quedar oculta
+                # por el filtro activo.
+                self.git_tree_model.remove_commit_paths(
+                    set(self.git_tree_model.commit_selected)
+                )
             else:
-                self.git_tree_model.remove_commit_paths(visible_eligible)
+                self.git_tree_model.add_commit_paths(visible_eligible)
         finally:
             self._git_bulk_update = False
         self._update_commit_ui()
@@ -1426,14 +1464,23 @@ class GiplerWindow(QMainWindow):
             on_inspection
             and getattr(self, "_inspection_view", "todos") != "todos"
         ):
-            self.status.showMessage(
-                self._inspection_status_message(self._inspection_view)
+            not_applicable = _nav_text(
+                "Directorio no aplicable en esta vista"
             )
+            if self._inspection_view == "excluidos":
+                self.master_footer.set_message(not_applicable)
+                self.reference_footer.set_message(self._active_view_label())
+            else:
+                self.master_footer.set_message(self._master_footer_message())
+                self.reference_footer.set_message(not_applicable)
             return
         if self._view_mode == "formatos":
-            self.status.showMessage(
-                f"Formatos: {self._reference_title(self._destination)} · "
-                "distribución por extensión (solo lectura)"
+            counter = _nav_text("%1 visibles · %2 seleccionados").replace(
+                "%1", str(visible_file_count(self.proxy))
+            ).replace("%2", str(len(self.selection_ctrl)))
+            self.master_footer.set_message(self._master_footer_message())
+            self.reference_footer.set_message(
+                f"{self._active_view_label()} · {counter}"
             )
             return
         if self._view_mode == "git":
@@ -1450,7 +1497,13 @@ class GiplerWindow(QMainWindow):
                 else "",
                 "search",
             )
-            self.dev_panel.set_empty_message("")
+            self.dev_panel.set_empty_message(
+                _nav_text(
+                    "No aplicable\nEl directorio maestro no participa en "
+                    "esta vista Git"
+                ),
+                "commit",
+            )
         else:
             n = visible_file_count(self.proxy)
             proxy = self.proxy
@@ -1496,14 +1549,81 @@ class GiplerWindow(QMainWindow):
             self._sync_context_tooltip = tooltip
             self.context_label.setText(text)
             self.context_label.setToolTip(tooltip)
-        selected = len(self.selection_ctrl)
-        self.status.showMessage(
+        selected = (
+            len(selected_paths)
+            if self._view_mode == "git" and self.git_tree_model is not None
+            else len(self.selection_ctrl)
+        )
+        message = (
             _nav_text(
                 "Vista: %1 · %n archivo visible · seleccionados: %3", n
             ).replace("%1", self._destination).replace(
                 "%3", str(selected)
             )
         )
+        counter = _nav_text("%1 visibles · %2 seleccionados").replace(
+            "%1", str(n)
+        ).replace("%2", str(selected))
+        if self._view_mode == "git":
+            git_context = str(getattr(self, "_git_context_text", "") or "")
+            reference_message = "Git" + (
+                f" · {git_context}" if git_context else ""
+            ) + f" · {counter}"
+        else:
+            reference_message = f"{self._active_view_label()} · {counter}"
+        if on_inspection:
+            # El pie de cada panel sustituye al mensaje global en Diferencias.
+            master_message = self._master_footer_message()
+            if self._view_mode == "git":
+                master_message = _nav_text("Repositorio Git no aplicable")
+            self.master_footer.set_message(master_message)
+            self.reference_footer.set_message(reference_message)
+        else:
+            self.status.showMessage(message)
+
+    def _active_view_label(self) -> str:
+        key = (
+            self._inspection_view
+            if self._inspection_view in ("excluidos", "indeterminados")
+            else self._view_mode
+        )
+        return _nav_text(AXIS_A_LABELS.get(key, key))
+
+    def _master_footer_message(self) -> str:
+        """Identidad y disponibilidad reales del directorio maestro."""
+        root = ""
+        if self.profile is not None:
+            root = str(self.meta.get("dev", "") or self.profile.work_dir)
+        name = os.path.basename(os.path.normpath(root)) if root else ""
+        parts: list[str] = []
+        if name:
+            parts.append(_nav_text("Maestro: %1").replace("%1", name))
+        if root:
+            parts.append(
+                _nav_text("disponible")
+                if os.path.isdir(root)
+                else _nav_text("no disponible")
+            )
+        count = self._master_file_count()
+        if count is not None:
+            parts.append(_nav_text("Archivos: %1").replace("%1", str(count)))
+        return " · ".join(parts)
+
+    def _master_file_count(self) -> int | None:
+        """Archivos del maestro según el análisis vigente (None si no hay)."""
+        result = self._engine_result
+        if result is None:
+            return None
+        count = 0
+        for entry in getattr(result, "entries", ()) or ():
+            if not getattr(entry, "present_in_master", False):
+                continue
+            kind = str(
+                getattr(entry, "left_kind", "") or getattr(entry, "kind", "")
+            ).lower()
+            if kind in ("file", "regular"):
+                count += 1
+        return count
 
     def set_destination(self, dest: str) -> None:
         # Legacy callers used the old visible sentinel as input.
@@ -1648,7 +1768,7 @@ class GiplerWindow(QMainWindow):
         for destination, (root, enabled) in wanted.items():
             bar = self.git_bars.get(destination)
             if bar is None:
-                bar = GitBar(root, self, context_label=self.context_label)
+                bar = GitBar(root, self)
                 bar.message.connect(self.status.showMessage)
                 bar.repository_changed.connect(self._on_git_repository_changed)
                 bar.stage_requested.connect(self._on_git_stage_requested)
@@ -1659,6 +1779,11 @@ class GiplerWindow(QMainWindow):
                 bar.status_changed.connect(
                     lambda status, dest=destination: self._on_git_status_changed(
                         dest, status
+                    )
+                )
+                bar.context_changed.connect(
+                    lambda text, _tooltip, dest=destination: (
+                        self._on_git_context_changed(dest, text)
                     )
                 )
                 bar.files_ready.connect(
@@ -1675,6 +1800,17 @@ class GiplerWindow(QMainWindow):
                 bar.deactivate()
                 bar.setVisible(False)
         self._refresh_active_git_bar()
+
+    def _on_git_context_changed(self, destination: str, text: str) -> None:
+        """Descripción de rama/estado Git en la barra inferior contextual."""
+        if destination != self._destination:
+            return
+        self._git_context_text = str(text or "")
+        if (
+            self._view_mode == "git"
+            and self.stacked.currentWidget() is getattr(self, "compare_page", None)
+        ):
+            self._update_counter()
 
     def _on_git_status_changed(self, destination: str, status) -> None:
         if destination == self._destination:
@@ -1743,26 +1879,23 @@ class GiplerWindow(QMainWindow):
             self, "_inspection_view", "todos"
         ) != "todos"
         if hasattr(self, "sync_toolbar_controls"):
-            show_sync_tools = (
-                not admin_mode
-                and self._view_mode not in ("git", "formatos")
-            )
+            show_sync_tools = self._view_mode not in ("git", "formatos")
             self.contextual_spacer.setVisible(True)
             self.sync_toolbar_controls.setVisible(show_sync_tools)
         if admin_mode:
             self._deactivate_git_bar()
-            self.git_bar_stack.setVisible(False)
+            self._set_git_toolbar_visible(False)
             self._restore_sync_context()
             return
         if self._view_mode != "git" or not on_compare:
             self._deactivate_git_bar()
-            self.git_bar_stack.setVisible(False)
+            self._set_git_toolbar_visible(False)
             self._restore_sync_context()
             return
         bar = self.git_bars.get(self._destination)
         if bar is None or not bar.isEnabled():
             self._deactivate_git_bar()
-            self.git_bar_stack.setVisible(False)
+            self._set_git_toolbar_visible(False)
             self._restore_sync_context()
             return
         if self._active_git_bar is not bar:
@@ -1770,8 +1903,19 @@ class GiplerWindow(QMainWindow):
             self._active_git_bar = bar
             bar.activate()
         bar.refresh_context()
+        if self._git_state_dirty:
+            self._git_state_dirty = False
+            bar.refresh_status()
         self.git_bar_stack.setCurrentWidget(bar)
-        self.git_bar_stack.setVisible(bar.available and bar.isEnabled())
+        self._set_git_toolbar_visible(bar.available and bar.isEnabled())
+        self._schedule_splitter_restore()
+
+    def _set_git_toolbar_visible(self, visible: bool) -> None:
+        """Show/hide the bottom Git toolbar together with its content."""
+        toolbar = getattr(self, "git_toolbar", None)
+        if toolbar is not None:
+            toolbar.setVisible(bool(visible))
+        self.git_bar_stack.setVisible(bool(visible))
 
     def _restore_sync_context(self) -> None:
         self.context_label.setText(
@@ -1859,18 +2003,13 @@ class GiplerWindow(QMainWindow):
         self.search_edit.setPlaceholderText(_nav_text("Buscar por nombre o ruta…"))
         self.search_edit.setFixedWidth(180)
         self.search_edit.setVisible(False)
-        self.inspection_back_button = QPushButton(
-            _nav_text("Inicio"), filter_row
+        self.inspection_page_selector = PageSelector(filter_row)
+        # Alias de compatibilidad con la presentación previa.
+        self.inspection_back_button = self.inspection_page_selector.option_button(
+            "inicio"
         )
-        self.inspection_back_button.setObjectName("inspectionAccessButton")
         self.inspection_back_button.setToolTip(_nav_text("Volver a Inicio"))
         self.inspection_back_button.setAccessibleName(_nav_text("Volver a Inicio"))
-        self.inspection_back_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.inspection_back_button.setSizePolicy(
-            QSizePolicy.Fixed, QSizePolicy.Fixed
-        )
-        self.inspection_back_button.setFixedWidth(96)
-        self.inspection_back_button.clicked.connect(self._show_inicio)
         self.reference_selector = QComboBox()
         self.reference_selector.setAccessibleName(
             _home_text("Directorio de referencia")
@@ -1883,7 +2022,9 @@ class GiplerWindow(QMainWindow):
         )
         self.reference_selector.setFixedWidth(TOOLBAR_COMBO_WIDTH)
         self.reference_selector.currentIndexChanged.connect(
-            self._on_reference_selector_changed
+            lambda _index: self._select_reference(
+                str(self.reference_selector.currentData() or "")
+            )
         )
         self.inspection_view_selector = self.axis_a_box
         # Internal perspective state. The visible access is the Reference
@@ -2025,25 +2166,32 @@ class GiplerWindow(QMainWindow):
         self.search_button.setAccessibleName(_nav_text("Mostrar u ocultar búsqueda"))
         self.search_button.toggled.connect(self._toggle_search)
         fr.addWidget(self.inspection_workspace_button)
-        fr.addWidget(reference_label)
-        fr.addWidget(self.reference_selector)
-        fr.addWidget(view_label)
-        fr.addWidget(self.axis_a_box)
-        fr.addWidget(self.inspection_back_button)
+        fr.addWidget(self.inspection_page_selector)
+        fr.addWidget(
+            make_label_control_pair(
+                reference_label, self.reference_selector, filter_row
+            )
+        )
+        fr.addWidget(
+            make_label_control_pair(view_label, self.axis_a_box, filter_row)
+        )
         self.filter_bar = filter_row
         self.sync_toolbar_controls = QWidget(filter_row)
         sync_controls_layout = QHBoxLayout(self.sync_toolbar_controls)
         sync_controls_layout.setContentsMargins(0, 0, 0, 0)
         sync_controls_layout.setSpacing(12)
-        sync_controls_layout.addWidget(self.search_button)
+        # El campo precede a la lupa: al aparecer, el grupo crece hacia la
+        # izquierda y la lupa conserva su posición (el grupo está anclado a la
+        # derecha por el espaciador expansible anterior).
         sync_controls_layout.addWidget(self.search_edit)
+        sync_controls_layout.addWidget(self.search_button)
         self.contextual_spacer = QWidget(filter_row)
         self.contextual_spacer.setSizePolicy(
             QSizePolicy.Expanding, QSizePolicy.Fixed
         )
         self.axis_a_box.currentIndexChanged.connect(self._on_axis_a_index_changed)
         self.axis_b_box.currentIndexChanged.connect(self._on_axis_b_index_changed)
-        self.search_edit.textChanged.connect(lambda _x: self.apply_filters())
+        self.search_edit.textChanged.connect(self._on_search_text_changed)
 
         # Zona principal: QStackedWidget (Inicio | comparación).
         self.stacked = QStackedWidget()
@@ -2059,6 +2207,11 @@ class GiplerWindow(QMainWindow):
         )
         self.home_filter_button = self.inicio_panel.view_selector.filter_button
         self.home_filter_button.setMenu(self.filter_menu)
+        # Misma altura exterior que el combo Vista en ambas páginas.
+        self.inicio_panel.page_selector.match_height(
+            self.inicio_panel.view_selector
+        )
+        self.inspection_page_selector.match_height(self.axis_a_box)
         self.comparison_context_label = self.inicio_panel.workspace_identity_label
         self.inicio_panel.open_requested.connect(self.open_comparison)
         self.inicio_panel.exclude_requested.connect(
@@ -2075,9 +2228,15 @@ class GiplerWindow(QMainWindow):
         )
         self.inicio_panel.assign_requested.connect(self._assign_new_file)
         self.inicio_panel.reference_changed.connect(
-            self._on_home_reference_changed
+            self._select_reference
         )
         self.inicio_panel.inspection_requested.connect(self._show_diferencias)
+        self.inicio_panel.page_selector.page_selected.connect(
+            self._on_page_selected
+        )
+        self.inspection_page_selector.page_selected.connect(
+            self._on_page_selected
+        )
         self.differences_button = self.inicio_panel.btn_inspection
         self.inspection_view_selector = None
         self.inicio_panel.copy_requested.connect(self._copy_row_to_destination)
@@ -2095,6 +2254,12 @@ class GiplerWindow(QMainWindow):
         )
         self.inicio_panel.plan_select_requested.connect(
             self._select_plan_authorizable
+        )
+        self.inicio_panel.select_indeterminate_requested.connect(
+            self._select_plan_for_indeterminate
+        )
+        self.inicio_panel.select_exclude_requested.connect(
+            self._select_plan_for_exclude
         )
         self.inicio_panel.plan_authorize_requested.connect(
             self._authorize_plan_selected
@@ -2143,6 +2308,18 @@ class GiplerWindow(QMainWindow):
             QSizePolicy.Maximum, QSizePolicy.Fixed
         )
         self.git_bar_stack.setVisible(False)
+        # Barra Git integrada en el panel de referencia: bajo el encabezado y
+        # sobre «Seleccionar todos». Sin marco flotante; los controles se
+        # agrupan a la derecha ocupando el ancho disponible del panel.
+        self.git_toolbar = QWidget(self.dest_panel)
+        self.git_toolbar.setVisible(False)
+        git_toolbar_layout = QHBoxLayout(self.git_toolbar)
+        git_toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        git_toolbar_layout.setSpacing(8)
+        git_toolbar_layout.addWidget(self.git_bar_stack, 0)
+        # Fila única: «Seleccionar todos» a la izquierda y los controles Git
+        # agrupados a la derecha dentro de la misma barra del panel.
+        self.dest_panel.set_commit_bar_action(self.git_toolbar)
         self.dest_panel.select_all_commit_changed.connect(
             self._on_select_all_commit_changed
         )
@@ -2150,11 +2327,42 @@ class GiplerWindow(QMainWindow):
             self._reference_title(self._destination),
             tooltip=self._repo_root_for(self._destination),
         )
-        splitter.addWidget(self.dev_panel)
-        splitter.addWidget(self.dest_panel)
+        # Cada panel y su pie viven en el mismo sector del splitter: la
+        # división inferior coincide por construcción con la superior.
+        self.master_footer = PanelFooter()
+        self.reference_footer = PanelFooter()
+        master_pane = QWidget()
+        master_layout = QVBoxLayout(master_pane)
+        master_layout.setContentsMargins(0, 0, 0, 0)
+        master_layout.setSpacing(0)
+        master_layout.addWidget(self.dev_panel, 1)
+        master_layout.addWidget(self.master_footer, 0)
+        reference_pane = QWidget()
+        reference_layout = QVBoxLayout(reference_pane)
+        reference_layout.setContentsMargins(0, 0, 0, 0)
+        reference_layout.setSpacing(0)
+        reference_layout.addWidget(self.dest_panel, 1)
+        reference_layout.addWidget(self.reference_footer, 0)
+        self.master_pane = master_pane
+        self.reference_pane = reference_pane
+        splitter.addWidget(master_pane)
+        splitter.addWidget(reference_pane)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
+        splitter.setHandleWidth(1)
         self.splitter = splitter
+        # Posición elegida por el usuario: se conserva entre vistas. Algunas
+        # vistas (Git) elevan el ancho mínimo del panel derecho y QSplitter
+        # desplazaría el separador sin devolverlo; aquí se recuerda y restaura.
+        self._splitter_sizes: list[int] | None = None
+        # Proporción del divisor: 50/50 salvo ajuste manual (persistido).
+        from gipler.config import load_differences_splitter_ratio
+
+        self._splitter_ratio = load_differences_splitter_ratio()
+        self._splitter_applying = False
+        splitter.splitterMoved.connect(self._remember_splitter_sizes)
+        splitter.splitterMoved.connect(self._remember_splitter_ratio)
+        splitter.installEventFilter(self)
         self.comparison_content = splitter
         self.admin_master_panel = ComparisonPanel(_nav_text("Dev"), role=MASTER)
         self.admin_reference_panel = ComparisonPanel(
@@ -2174,12 +2382,13 @@ class GiplerWindow(QMainWindow):
         filter_row.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         fr.addWidget(self.contextual_spacer)
         fr.addWidget(self.scope_pending_button)
-        fr.addWidget(self.context_label)
+        # El contador ya se presenta en la etiqueta dinámica inferior; aquí
+        # sólo permanece el control de búsqueda.
+        self.context_label.setVisible(False)
         fr.addWidget(self.sync_toolbar_controls)
-        fr.addWidget(self.git_bar_stack)
         inspection_content = QWidget()
         inspection_content_layout = QVBoxLayout(inspection_content)
-        inspection_content_layout.setContentsMargins(21, 8, 21, 9)
+        inspection_content_layout.setContentsMargins(*PAGE_CONTENT_MARGINS)
         inspection_content_layout.setSpacing(0)
         inspection_content_layout.addWidget(self.inspection_content_stack)
         central_layout.addWidget(inspection_content, 1)
@@ -2232,7 +2441,10 @@ class GiplerWindow(QMainWindow):
             leg.addWidget(lab)
         self.statusBar().addPermanentWidget(legend)
 
-        self.status = QStatusBar()
+        self.status = PaddedStatusBar()
+        for footer in (self.master_footer, self.reference_footer):
+            footer.label.setFont(self.status.font())
+        self.status.set_message_target(self.reference_footer)
         self.analysis_activity = ActivityDots(self.status)
         self.status.addPermanentWidget(self.analysis_activity, 0)
         self.analysis_activity.set_active(False)
@@ -2598,10 +2810,14 @@ class GiplerWindow(QMainWindow):
 
     def _select_all_visible_files(self) -> None:
         if self._plan_mode_active:
-            self.inicio_panel.select_plan_authorizable()
-            self.status.showMessage(
-                _copy_text("Seleccionadas las operaciones autorizables del plan.")
-            )
+            # Toggle único sobre el mismo modelo de selección del plan.
+            panel = self.inicio_panel
+            eligible = panel._plan_eligible_ids()
+            if eligible and eligible <= set(panel._plan_selected_ids):
+                self._restore_plan_actions()
+                panel._replace_plan_selection(set())
+            else:
+                panel._replace_plan_selection(eligible)
             return
         if (
             self._engine_analysis_supported()
@@ -2631,6 +2847,9 @@ class GiplerWindow(QMainWindow):
             )
 
     def _deselect_all_visible_files(self) -> None:
+        if self._plan_mode_active:
+            self.inicio_panel.set_plan_items_checked(False)
+            return
         if (
             self._engine_analysis_supported()
             and not self._perspective_allows_operations()
@@ -2819,6 +3038,16 @@ class GiplerWindow(QMainWindow):
         self._quick_sync_active = False
         self._quick_sync_context = None
         self._clear_engine_plan_indicators()
+        # Las modificaciones físicas ya terminaron: el estado Git mostrado
+        # deja de ser fiable y se actualiza una sola vez por operación.
+        self._mark_git_state_dirty()
+
+    def _mark_git_state_dirty(self) -> None:
+        """Invalida el estado Git tras modificar archivos (sin reanalizar)."""
+        self._git_state_dirty = True
+        bar = getattr(self, "_active_git_bar", None)
+        if bar is not None:
+            bar.refresh_status()
 
     def _finish_quick_sync(self, result, message: str = "") -> bool:
         if not self._quick_sync_active:
@@ -3152,6 +3381,100 @@ class GiplerWindow(QMainWindow):
             return
         self.inicio_panel.select_plan_authorizable()
 
+    def _refresh_plan_mode_view(self, plan) -> None:
+        self._plan_mode_view = plan
+        self.inicio_panel.set_plan_view(plan)
+
+    def _restore_plan_actions(self) -> None:
+        """Devuelve cada operación a su acción original (sin reconstruir)."""
+        facade = getattr(self, "engine_facade", None)
+        plan = self._plan_mode_view
+        if facade is None or plan is None:
+            return
+        originals = self.inicio_panel._plan_original_kinds
+        current = {
+            str(operation.operation_id): str(operation.kind)
+            for operation in plan.operations
+        }
+        changed = False
+        for operation_id, original in originals.items():
+            if current.get(operation_id, original) == original:
+                continue
+            try:
+                plan = facade.set_operation_action(SetOperationAction(
+                    plan.plan_id, operation_id, original,
+                ))
+                changed = True
+            except Exception:  # noqa: BLE001 - se conserva el plan válido
+                continue
+        if changed:
+            self._refresh_plan_mode_view(plan)
+
+    def _select_plan_for_indeterminate(self) -> None:
+        self._apply_plan_selector(OperationKind.INDETERMINATE)
+
+    def _select_plan_for_exclude(self) -> None:
+        self._apply_plan_selector(OperationKind.EXCLUDE)
+
+    def _apply_plan_selector(self, target: OperationKind) -> None:
+        """Reemplaza la selección y aplica la acción elegida sobre las filas.
+
+        No añade filas: cambia la acción de las operaciones existentes.
+        """
+        if not self._plan_mode_active or self._plan_mode_view is None:
+            return
+        facade = getattr(self, "engine_facade", None)
+        controller = self._engine_operations_controller
+        if facade is None or controller is None or controller.is_executing:
+            return
+        self._restore_plan_actions()
+        plan = self._plan_mode_view
+        if target is OperationKind.INDETERMINATE:
+            candidates = [
+                str(operation.operation_id)
+                for operation in plan.operations
+                if str(operation.kind) == OperationKind.COPY_NEW.value
+            ]
+            selected: set[str] = set()
+            for operation_id in candidates:
+                try:
+                    plan = facade.set_operation_action(SetOperationAction(
+                        plan.plan_id, operation_id, target.value,
+                    ))
+                    selected.add(operation_id)
+                except Exception:  # noqa: BLE001 - incompatible: no se fuerza
+                    continue
+            self._refresh_plan_mode_view(plan)
+            self.inicio_panel._replace_plan_selection(selected)
+            return
+        if target is OperationKind.EXCLUDE:
+            # Los nuevos de la referencia están pendientes: se excluyen las
+            # mismas filas al pulsar el selector.
+            selected: set[str] = set()
+            for operation in plan.operations:
+                operation_id = str(operation.operation_id)
+                kind = str(operation.kind)
+                if kind == OperationKind.EXCLUDE.value:
+                    selected.add(operation_id)
+                elif kind == OperationKind.UNDECIDED.value:
+                    try:
+                        plan = facade.set_operation_action(
+                            SetOperationAction(
+                                plan.plan_id, operation_id,
+                                OperationKind.EXCLUDE.value,
+                            )
+                        )
+                        selected.add(operation_id)
+                    except Exception:  # noqa: BLE001 - no se fuerza
+                        continue
+            self._refresh_plan_mode_view(plan)
+        selected = {
+            str(operation.operation_id)
+            for operation in plan.operations
+            if str(operation.kind) == target.value
+        }
+        self.inicio_panel._replace_plan_selection(selected)
+
     def _authorize_plan_selected(self) -> None:
         if not self._plan_mode_active or self._plan_mode_view is None:
             return
@@ -3165,18 +3488,37 @@ class GiplerWindow(QMainWindow):
             if operation.operation_id in selected
             and operation.authorization_state == "PENDING"
             and not tuple(operation.blockers or ())
-            and str(operation.kind) in {"COPY_NEW", "REPLACE_MODIFIED"}
+            and str(operation.kind) in {
+                "COPY_NEW", "REPLACE_MODIFIED", "INDETERMINATE", "EXCLUDE",
+            }
         )
         if not allowed:
             self.inicio_panel.set_plan_status(
                 _copy_text("No hay operaciones compatibles seleccionadas.")
             )
             return
-        if controller.authorize_plan(allowed) is None:
+        # El lote del motor admite copias/actualizaciones; las decisiones de
+        # pertenencia se autorizan por la API individual existente.
+        batch = tuple(
+            operation.operation_id
+            for operation in self._plan_mode_view.operations
+            if operation.operation_id in allowed
+            and str(operation.kind) in {"COPY_NEW", "REPLACE_MODIFIED"}
+        )
+        membership = tuple(
+            operation_id for operation_id in allowed if operation_id not in batch
+        )
+        if batch and controller.authorize_plan(batch) is None:
             self.inicio_panel.set_plan_status(
                 _copy_text("No se pudieron autorizar las operaciones seleccionadas.")
             )
             return
+        for operation_id in membership:
+            if controller.authorize_operation(operation_id) is None:
+                self.inicio_panel.set_plan_status(
+                    _copy_text("No se pudieron autorizar las operaciones seleccionadas.")
+                )
+                return
         message = _copy_text(
             "Autorizadas %1. No se ejecutó ninguna."
         ).replace("%1", str(len(allowed)))
@@ -3337,7 +3679,7 @@ class GiplerWindow(QMainWindow):
                 _copy_text("Salga del modo operativo activo antes de planificar.")
             )
             return
-        reason = self._engine_operation_reason()
+        reason = self._engine_operation_reason(require_selection=False)
         if reason:
             self.status.showMessage(f"Planificar operaciones: {reason}")
             return
@@ -3349,28 +3691,25 @@ class GiplerWindow(QMainWindow):
             result.analysis_id,
             result.revision_id,
         )
-        requested = self._engine_selected_keys()
-        valid = requested & self._engine_eligible_keys
-        rejected = len(requested - valid)
-        selected_paths = tuple(sorted({
-            path for _reference_id, path in valid
-        }))
-        plan = controller.prepare_plan(selection=selected_paths)
+        # Se muestran todas las operaciones elegibles: la verificación
+        # inicial está vacía y no depende de clics ni selecciones previas.
+        # El plan incluye operaciones físicas y decisiones de pertenencia.
+        plan = controller.prepare_plan(selection=(), membership_actions=True)
         if plan is None:
             self.status.showMessage(
                 _copy_text("No se pudo preparar el plan de operaciones; revise el estado del motor.")
             )
             return
-        self._remember_engine_plan(plan, requested)
+        if not plan.operations:
+            self.status.showMessage(
+                _copy_text("No hay operaciones planificables con el estado actual.")
+            )
+        self._remember_engine_plan(plan, ())
         self._enter_plan_mode(plan)
-        suffix = (
-            f" · {rejected} marcados no elegibles ignorados"
-            if rejected else ""
-        )
         self.status.showMessage(
             _copy_text(
                 "Plan de operaciones preparado. Revise y autorice las operaciones."
-            ) + suffix
+            )
         )
 
     @staticmethod
@@ -4679,7 +5018,9 @@ class GiplerWindow(QMainWindow):
                 bool(actual and self._destination != NO_REFERENCE)
             )
         if engine_mode:
-            plan_reason = self._engine_operation_reason()
+            plan_reason = self._engine_operation_reason(
+                require_selection=False
+            )
             sync_reason = self._engine_operation_reason(
                 quick_sync=True, require_selection=False
             )
@@ -4693,7 +5034,6 @@ class GiplerWindow(QMainWindow):
                 and controller is not None
                 and not controller.is_executing
                 and scope_ready
-                and (self.selection_ctrl.keys & self._engine_eligible_keys)
             )
             if hasattr(self, "btn_plan_operations"):
                 self.btn_plan_operations.setEnabled(plan_ready)
@@ -5731,11 +6071,104 @@ class GiplerWindow(QMainWindow):
 
     def _show_inicio(self) -> None:
         self.stacked.setCurrentWidget(self.inicio_panel)
+        self._sync_page_selectors("inicio")
+        self.status.setVisible(True)
         self.status.showMessage(_nav_text("Inicio: resumen global (solo lectura, sin cambios)"))
         self._refresh_active_git_bar()
 
     def _show_diferencias(self) -> None:
         self._show_inspection("diferencias")
+
+    def _on_search_text_changed(self, text: str) -> None:
+        """Una sola búsqueda para la vista activa del toolbar de Diferencias."""
+        if self._inspection_view in ("excluidos", "indeterminados"):
+            page = self._profile_admin_pages.get(self._inspection_view)
+            if page is not None:
+                page.apply_search(text)
+            return
+        self.apply_filters()
+
+    def _remember_splitter_sizes(self, *_args) -> None:
+        """Guarda la posición elegida por el usuario."""
+        splitter = getattr(self, "splitter", None)
+        if splitter is not None:
+            self._splitter_sizes = list(splitter.sizes())
+
+    def _remember_splitter_ratio(self, *_args) -> None:
+        """Guarda la proporción elegida por el usuario (panel maestro)."""
+        sizes = self.splitter.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return
+        self._splitter_ratio = sizes[0] / total
+
+    def _apply_splitter_ratio(self) -> None:
+        """Reparte el ancho disponible conservando la proporción vigente."""
+        splitter = getattr(self, "splitter", None)
+        if splitter is None or self._splitter_applying:
+            return
+        sizes = splitter.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return
+        ratio = float(getattr(self, "_splitter_ratio", 0.5))
+        first = int(round(total * ratio))
+        target = [first, total - first]
+        if sizes == target:
+            return
+        self._splitter_applying = True
+        try:
+            splitter.setSizes(target)
+        finally:
+            self._splitter_applying = False
+
+    def eventFilter(self, watched, event):
+        if (
+            watched is getattr(self, "splitter", None)
+            and event.type() == QEvent.Type.Resize
+        ):
+            # Diferido: deja que el layout asiente antes de repartir.
+            QTimer.singleShot(0, self._apply_splitter_ratio)
+        return super().eventFilter(watched, event)
+
+    def _schedule_splitter_restore(self) -> None:
+        """Restaura la posición tras el reajuste de layout de la vista."""
+        QTimer.singleShot(0, self._restore_splitter_sizes)
+
+    def _restore_splitter_sizes(self) -> None:
+        splitter = getattr(self, "splitter", None)
+        if splitter is None:
+            return
+        current = list(splitter.sizes())
+        preferred = self._splitter_sizes
+        if not preferred:
+            self._splitter_sizes = current
+            return
+        if current == preferred:
+            return
+        if sum(current) != sum(preferred):
+            # La ventana cambió de tamaño: la distribución actual manda.
+            self._splitter_sizes = current
+            return
+        splitter.setSizes(preferred)
+
+    def _on_page_selected(self, page: str) -> None:
+        """Navegación única de los selectores segmentados Inicio/Diferencias."""
+        if page == "inicio":
+            if self.stacked.currentWidget() is not self.inicio_panel:
+                self._show_inicio()
+        elif page == "diferencias":
+            if self.stacked.currentWidget() is not self.compare_page:
+                self._show_diferencias()
+
+    def _sync_page_selectors(self, current: str) -> None:
+        """Refleja la página real en ambos selectores segmentados."""
+        for selector in (
+            getattr(self.inicio_panel, "page_selector", None),
+            getattr(self, "inspection_page_selector", None),
+        ):
+            if selector is not None:
+                selector.set_current_page(current)
 
     def _show_inspection(self, view_key: str = "diferencias") -> None:
         if not self._leave_operation_mode_for_navigation():
@@ -5748,6 +6181,11 @@ class GiplerWindow(QMainWindow):
         if view_key not in AXIS_A:
             view_key = "diferencias"
         self.stacked.setCurrentWidget(self.compare_page)
+        self._sync_page_selectors("diferencias")
+        QTimer.singleShot(0, self._apply_splitter_ratio)
+        # En Diferencias la única franja inferior es el pie dividido de los
+        # paneles; la barra de estado global no se superpone.
+        self.status.setVisible(False)
         index = self.axis_a_box.findData(view_key)
         if index < 0:
             index = self.axis_a_box.findData("diferencias")
@@ -5755,15 +6193,18 @@ class GiplerWindow(QMainWindow):
         self.axis_a_box.setCurrentIndex(index)
         self.axis_a_box.blockSignals(False)
         self._on_axis_a_index_changed(index)
-        self.status.showMessage(self._inspection_status_message(self._inspection_view))
         self._refresh_active_git_bar()
 
     def _apply_inspection_mode(self, mode: str) -> None:
         admin_mode = mode in ("excluidos", "indeterminados")
         view_key = mode if admin_mode else "todos"
-        if view_key != self._inspection_view:
+        changed = view_key != self._inspection_view
+        if changed:
             self._reset_inspection_selection()
         self._inspection_view = view_key
+        if changed and self.search_edit.text():
+            # La misma búsqueda nunca se traslada de una vista a otra.
+            self.search_edit.clear()
         self._set_inspection_filter_controls(not admin_mode)
         if admin_mode:
             if getattr(self, "_admin_pages_destination", None) != self._destination:
@@ -5783,15 +6224,16 @@ class GiplerWindow(QMainWindow):
             self.inspection_content_stack.setCurrentWidget(
                 self.comparison_content
             )
+        self._schedule_splitter_restore()
 
     def _set_inspection_filter_controls(self, visible: bool) -> None:
-        for widget in (
-            getattr(self, "sync_toolbar_controls", None),
-            getattr(self, "context_label", None),
-        ):
-            if widget is not None:
-                widget.setVisible(visible)
-        if visible:
+        # La búsqueda pertenece al toolbar común de Diferencias y se comparte
+        # entre Diferencias, Indeterminados y Excluidos.
+        controls = getattr(self, "sync_toolbar_controls", None)
+        if controls is not None:
+            controls.setVisible(True)
+        self.context_label.setVisible(False)
+        if visible or self._inspection_view in ("excluidos", "indeterminados"):
             self.search_edit.setVisible(self.search_button.isChecked())
 
     def _reset_inspection_selection(self) -> None:
@@ -5825,7 +6267,10 @@ class GiplerWindow(QMainWindow):
         if self._inspection_view == "excluidos":
             self.admin_master_panel.set_alternate_content(None)
             self.admin_master_panel.set_empty_message(
-                _admin_text("Sin archivos excluidos")
+                _nav_text(
+                    "No aplicable\nEsta vista no utiliza el directorio maestro"
+                ),
+                "folder",
             )
             self.admin_reference_panel.set_empty_message("")
             self.admin_reference_panel.set_alternate_content(
@@ -5834,7 +6279,11 @@ class GiplerWindow(QMainWindow):
         else:
             self.admin_reference_panel.set_alternate_content(None)
             self.admin_reference_panel.set_empty_message(
-                _admin_text("Sin archivos indeterminados")
+                _nav_text(
+                    "No aplicable\nEsta vista no utiliza el directorio de "
+                    "referencia"
+                ),
+                "folder",
             )
             self.admin_master_panel.set_empty_message("")
             self.admin_master_panel.set_alternate_content(
@@ -5861,14 +6310,10 @@ class GiplerWindow(QMainWindow):
             )
         return _nav_text("Archivos sin pertenencia resuelta")
 
-    def _on_reference_selector_changed(self, _index: int) -> None:
-        reference_id = str(self.reference_selector.currentData() or "")
+    def _select_reference(self, reference_id: str) -> None:
+        """Único manejador de selección de referencia (ambos selectores)."""
+        reference_id = str(reference_id or "")
         if not reference_id or reference_id == self._destination:
-            return
-        self._on_home_reference_changed(reference_id)
-
-    def _on_home_reference_changed(self, reference_id: str) -> None:
-        if reference_id == self._destination:
             return
         if reference_id not in self._reference_ids():
             self._update_summary()
@@ -7634,6 +8079,11 @@ class GiplerWindow(QMainWindow):
             )
             event.ignore()
             return
+        from gipler.config import save_differences_splitter_ratio
+
+        save_differences_splitter_ratio(
+            float(getattr(self, "_splitter_ratio", 0.5))
+        )
         self._invalidate_review()
         super().closeEvent(event)
 
@@ -8102,9 +8552,11 @@ class GiplerWindow(QMainWindow):
                 QMessageBox.critical(
                     self,
                     _workspace_text("No se pudo abrir el espacio de trabajo"),
-                    "El espacio de trabajo no se pudo preparar:\n\n"
-                    "La preparación terminó sin resultado.\n\n"
-                    "Se mantiene el espacio actual.",
+                    _workspace_text(
+                        "El espacio de trabajo no se pudo preparar:\n\n"
+                        "La preparación terminó sin resultado.\n\n"
+                        "Se mantiene el espacio actual."
+                    ),
                 )
                 return False
             new_profile = result.get("profile")

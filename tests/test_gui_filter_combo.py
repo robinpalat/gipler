@@ -62,6 +62,28 @@ def test_filter_icon_is_inside_the_view_combo_on_both_pages(
         window.close()
 
 
+def test_filter_icon_size_matches_reference_refresh_icon(
+    tmp_path: Path,
+) -> None:
+    window, patcher = _window_pair(tmp_path)
+    try:
+        window.show()
+        window._show_inicio()
+        app.processEvents()
+        home = window.inicio_panel.view_selector.filter_button
+        window._show_diferencias()
+        app.processEvents()
+        diff = window.axis_a_box.filter_button
+        assert home.iconSize() == diff.iconSize()
+        assert home.iconSize() == window.global_refresh_button.iconSize()
+        assert home.iconSize().width() >= 18
+        # La geometría del botón y del combo no cambia.
+        assert home.size().width() <= window.inicio_panel.view_selector.width()
+    finally:
+        patcher.stop()
+        window.close()
+
+
 def test_icon_opens_filter_menu_without_opening_view_popup(
     tmp_path: Path,
 ) -> None:

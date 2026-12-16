@@ -14,7 +14,7 @@ def suppress_indeterminate_results(
     results: Iterable[ComparisonResult],
     indeterminate_paths: Iterable[RelativePath],
 ) -> tuple[ComparisonResult, ...]:
-    """Remove comparison results covered by I_R from the current Master scope."""
+    """Remove comparison results covered by I_M from the current Master scope."""
     paths = tuple(indeterminate_paths)
     if not paths:
         return tuple(results)
@@ -50,22 +50,31 @@ def suppress_excluded_results(
 
 
 class ComparisonService:
-    """Compares effective inventories produced by Membership."""
+    """Compares effective inventories produced by Membership.
 
-    def compare(self, master_entries: object,
-                reference_entries: Iterable[InventoryEntry] | None = None) -> tuple[ComparisonResult, ...]:
+    The membership suppressions (I_M and E_R) live here once: both the
+    effective-inventory path and the raw-entries path apply exactly the same
+    rules when they receive the same paths.
+    """
+
+    def compare(
+        self,
+        master_entries: object,
+        reference_entries: Iterable[InventoryEntry] | None = None,
+        *,
+        indeterminate_paths: Iterable[RelativePath] = (),
+        excluded_paths: Iterable[RelativePath] = (),
+    ) -> tuple[ComparisonResult, ...]:
         if isinstance(master_entries, EffectiveInventory):
             if reference_entries is not None:
-                raise ValueError("reference entries must not be supplied with EffectiveInventory")
+                raise ValueError(
+                    "reference entries must not be supplied with EffectiveInventory"
+                )
             return self.compare_effective(master_entries)
         if reference_entries is None:
             raise TypeError("reference entries are required")
-        return compare_inventories(master_entries, reference_entries)  # type: ignore[arg-type]
-
-    def compare_effective(self, effective: EffectiveInventory) -> tuple[ComparisonResult, ...]:
-        results = compare_inventories(
-            effective.master_entries,
-            effective.reference_entries,
+        results = compare_inventories(  # type: ignore[arg-type]
+            master_entries, reference_entries
         )
         # An I_M-covered master path is outside this reference's comparison
         # scope. If a stale/reference-side capture still contains that path, it
@@ -73,8 +82,16 @@ class ComparisonService:
         # reference inventory, so its surviving Master entries are suppressed
         # here instead of being shown as residual ONLY_MASTER differences.
         return suppress_excluded_results(
-            suppress_indeterminate_results(
-                results, effective.indeterminate_paths
-            ),
-            effective.excluded_paths,
+            suppress_indeterminate_results(results, indeterminate_paths),
+            excluded_paths,
+        )
+
+    def compare_effective(
+        self, effective: EffectiveInventory
+    ) -> tuple[ComparisonResult, ...]:
+        return self.compare(
+            effective.master_entries,
+            effective.reference_entries,
+            indeterminate_paths=effective.indeterminate_paths,
+            excluded_paths=effective.excluded_paths,
         )

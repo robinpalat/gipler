@@ -80,20 +80,10 @@ def _container(tmp_path: Path, profile):
 
 
 def _mark_path(window, path: str) -> None:
-    def walk(parent):
-        for row in range(window.tree_model.rowCount(parent)):
-            index = window.tree_model.index(row, 0, parent)
-            if window.tree_model.node_at(index).path == path:
-                return index
-            found = walk(index)
-            if found.isValid():
-                return found
-        return QModelIndex()
-
-    index = walk(QModelIndex())
+    """Selección simple de una fila (las casillas ya no existen en Inicio)."""
+    index = _source_index(window, path)
     assert index.isValid(), path
-    assert window.tree_model.flags(index) & Qt.ItemIsUserCheckable, path
-    assert window.tree_model.setData(index, Qt.Checked, Qt.CheckStateRole)
+    window.dev_panel.tree.setCurrentIndex(window.proxy.mapFromSource(index))
     QTest.qWait(10)
 
 
@@ -150,7 +140,8 @@ def test_main_flow_analysis_comparison_plan_authorize_execute(tmp_path: Path) ->
         assert any(row.path == "new.txt" for row in window.rows)
         assert window.btn_safe.isEnabled() is False
         assert window.btn_sync.isEnabled() is True
-        assert window.btn_plan_operations.isEnabled() is False
+        # Planificar está disponible sin selección previa.
+        assert window.btn_plan_operations.isEnabled() is True
         _mark_path(window, "new.txt")
         assert window.btn_plan_operations.isEnabled() is True
 
@@ -168,8 +159,11 @@ def test_main_flow_analysis_comparison_plan_authorize_execute(tmp_path: Path) ->
             QTest.qWait(20)
         assert controller.execution_result is not None
         assert (reference / "new.txt").read_text(encoding="utf-8") == "new"
-        assert "Membership" in window.status.currentMessage()
-        assert "PSR" in window.status.currentMessage()
+        message = window.status.currentMessage()
+        # La copia se publicó; las filas pendientes de decisión no se ejecutan.
+        assert "Ejecución parcial" in message
+        assert "bloqueadas:" in message
+        assert "fallidas: 0" in message
     finally:
         if container is not None:
             container.shutdown(timeout_seconds=1.0)
@@ -603,7 +597,7 @@ def _home_item(window, path: str):
     raise AssertionError(f"home item not found: {path}")
 
 
-def test_engine_checkboxes_sync_panels_and_home_and_plan_only_marked(
+def test_engine_rows_have_no_checkboxes_outside_plan_or_git(
     tmp_path: Path,
 ) -> None:
     window, patcher = _window(tmp_path, [
@@ -614,10 +608,7 @@ def test_engine_checkboxes_sync_panels_and_home_and_plan_only_marked(
         master = Path(window.profile.work_dir)
         reference = Path(window.profile.sources[0].root)
         (master / "a.txt").write_text("a", encoding="utf-8")
-        (master / "b.txt").write_text("b", encoding="utf-8")
-        (reference / "reference-only.txt").write_text(
-            "ref", encoding="utf-8"
-        )
+        (reference / "reference-only.txt").write_text("ref", encoding="utf-8")
         container = _container(tmp_path, window.profile)
         window._activate_engine_container(container)
         _wait_engine(window, "principal")
@@ -628,74 +619,19 @@ def test_engine_checkboxes_sync_panels_and_home_and_plan_only_marked(
             for row in range(source.rowCount())
             if source.node_at(source.index(row, 0)).path == "a.txt"
         )
-        a_key = ("principal", "a.txt")
-        assert a_key in window._engine_eligible_keys
-        assert source.flags(a_index) & Qt.ItemIsUserCheckable
-        assert source.data(a_index, Qt.CheckStateRole) == Qt.Unchecked
-        assert isinstance(
-            window.dev_panel.checkable_delegate, CheckableItemDelegate
-        )
-        assert isinstance(
-            window.inicio_panel.list.itemDelegate(), CheckableItemDelegate
-        )
-        reference_index = next(
-            source.index(row, 0)
-            for row in range(source.rowCount())
-            if source.node_at(source.index(row, 0)).path == "reference-only.txt"
-        )
-        assert not (source.flags(reference_index) & Qt.ItemIsUserCheckable)
-        assert source.data(reference_index, Qt.CheckStateRole) is None
-        assert window.btn_plan_operations.isEnabled() is False
-
-        assert source.setData(a_index, Qt.Checked, Qt.CheckStateRole)
-        QTest.qWait(10)
-        assert window.selection_ctrl.keys == {a_key}
+        # Sin casillas en el modo normal: ni indicador ni estado de verificación.
+        assert not (source.flags(a_index) & Qt.ItemIsUserCheckable)
+        assert source.data(a_index, Qt.CheckStateRole) is None
+        assert window.dev_panel.checkable_delegate is None
+        # Planificar está disponible sin selección previa.
         assert window.btn_plan_operations.isEnabled() is True
-
-        dev_index = window.proxy.mapFromSource(a_index)
-        repo_index = window.repo_proxy.mapFromSource(a_index)
-        assert window.proxy.data(dev_index, Qt.CheckStateRole) == Qt.Checked
-        assert window.repo_proxy.data(repo_index, Qt.CheckStateRole) == Qt.Checked
-        assert _home_item(window, "a.txt").checkState() == Qt.Checked
-
-        window.repo_proxy.setData(repo_index, Qt.Unchecked, Qt.CheckStateRole)
-        QTest.qWait(10)
-        assert window.selection_ctrl.keys == set()
-        assert window.proxy.data(dev_index, Qt.CheckStateRole) == Qt.Unchecked
-        assert _home_item(window, "a.txt").checkState() == Qt.Unchecked
-
-        window.proxy.setData(dev_index, Qt.Checked, Qt.CheckStateRole)
-        QTest.qWait(10)
-        assert window.selection_ctrl.keys == {a_key}
-        home_item = _home_item(window, "a.txt")
-        home_item.setCheckState(Qt.Unchecked)
-        QTest.qWait(10)
-        assert window.selection_ctrl.keys == set()
-        assert window.proxy.data(dev_index, Qt.CheckStateRole) == Qt.Unchecked
-        window.proxy.setData(dev_index, Qt.Checked, Qt.CheckStateRole)
-        QTest.qWait(10)
-        assert window.selection_ctrl.keys == {a_key}
-        window.search_edit.setText("a")
-        window.apply_filters()
-        assert window.selection_ctrl.keys == {a_key}
-        window.search_edit.setText("")
-        window.apply_filters()
-        window.proxy.sort(0, Qt.DescendingOrder)
-        assert window.selection_ctrl.keys == {a_key}
-        for theme in ("claro", "oscuro"):
-            window.apply_theme(theme)
-            dev_index = window.proxy.mapFromSource(a_index)
-            repo_index = window.repo_proxy.mapFromSource(a_index)
-            assert window.proxy.data(dev_index, Qt.CheckStateRole) == Qt.Checked
-            assert window.repo_proxy.data(repo_index, Qt.CheckStateRole) == Qt.Checked
-            assert window.tree_model.flags(a_index) & Qt.ItemIsUserCheckable
-
         window._prepare_engine_operations()
         assert window._plan_mode_active is True
         assert window._operation_plan_dialog is None
-        assert {
-            operation.relative_path for operation in window._plan_mode_view.operations
-        } == {"a.txt"}
+        assert {"a.txt", "reference-only.txt"} <= {
+            operation.relative_path
+            for operation in window._plan_mode_view.operations
+        }
     finally:
         if container is not None:
             container.shutdown(timeout_seconds=1.0)
@@ -703,7 +639,7 @@ def test_engine_checkboxes_sync_panels_and_home_and_plan_only_marked(
         window.close()
 
 
-def test_engine_planning_requires_a_selection_and_ignores_stale_keys(
+def test_engine_planning_is_independent_of_previous_selection(
     tmp_path: Path,
 ) -> None:
     window, patcher = _window(tmp_path, [
@@ -717,20 +653,29 @@ def test_engine_planning_requires_a_selection_and_ignores_stale_keys(
         window._activate_engine_container(container)
         _wait_engine(window, "principal")
 
-        window._prepare_engine_operations()
-        assert window._operation_plan_dialog is None
-        assert "Marque al menos un archivo elegible" in window.status.currentMessage()
+        def composition():
+            return sorted(
+                (str(operation.kind), operation.relative_path)
+                for operation in window._plan_mode_view.operations
+            )
 
-        _mark_path(window, "a.txt")
+        window._prepare_engine_operations()
+        assert window._plan_mode_active is True
+        assert window._operation_plan_dialog is None
+        first = composition()
+        assert "a.txt" in {path for _kind, path in first}
+        assert window.inicio_panel.plan_selected_ids() == ()
+        assert window._exit_plan_mode() is True
+
+        # Una selección previa no altera el contenido ni la verificación.
+        window.selection_ctrl.keys.add(("principal", "a.txt"))
         window.selection_ctrl.keys.add(("principal", "stale.txt"))
         window._sync_perspective_controls()
         window._prepare_engine_operations()
         assert window._plan_mode_active is True
         assert window._operation_plan_dialog is None
-        assert {
-            operation.relative_path for operation in window._plan_mode_view.operations
-        } == {"a.txt"}
-        assert "1 marcados no elegibles ignorados" in window.status.currentMessage()
+        assert composition() == first
+        assert window.inicio_panel.plan_selected_ids() == ()
     finally:
         if container is not None:
             container.shutdown(timeout_seconds=1.0)
@@ -776,7 +721,8 @@ def test_engine_context_copy_prepares_only_the_clicked_row(tmp_path: Path) -> No
         assert dialog is not None
         assert dialog.plan.direction == "MASTER_TO_REFERENCE"
         assert {op.relative_path for op in dialog.plan.operations} == {"a.txt"}
-        assert window.selection_ctrl.keys == {("principal", "b.txt")}
+        # La selección simple ya no verifica archivos para operaciones.
+        assert window.selection_ctrl.keys == set()
         dialog.reject()
         QTest.qWait(10)
         window.search_edit.setText("")
@@ -803,7 +749,8 @@ def test_engine_context_copy_prepares_only_the_clicked_row(tmp_path: Path) -> No
         assert {op.relative_path for op in dialog.plan.operations} == {
             "ref-only.txt"
         }
-        assert window.selection_ctrl.keys == {("principal", "b.txt")}
+        # La selección simple ya no verifica archivos para operaciones.
+        assert window.selection_ctrl.keys == set()
 
         # Files that are not valid for the clicked direction do not offer copy.
         missing_in_master = _proxy_index(

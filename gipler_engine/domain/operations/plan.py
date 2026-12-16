@@ -34,6 +34,17 @@ class OperationKind(StrEnum):
     REPLACE_MODIFIED = "REPLACE_MODIFIED"
     INCORPORATE_NEW = "INCORPORATE_NEW"
     DELETE = "DELETE"
+    # Decisiones de pertenencia: no son operaciones físicas de archivos.
+    INDETERMINATE = "INDETERMINATE"
+    EXCLUDE = "EXCLUDE"
+    # Estado pendiente de decisión: no es una acción ejecutable.
+    UNDECIDED = "UNDECIDED"
+
+
+MEMBERSHIP_OPERATION_KINDS = frozenset({
+    OperationKind.INDETERMINATE,
+    OperationKind.EXCLUDE,
+})
 
 
 class OperationAuthorizationState(StrEnum):
@@ -81,6 +92,11 @@ class PlannedOperation:
         return replace(self, authorization_state=state, blockers=blockers)
 
     @property
+    def is_membership(self) -> bool:
+        """Decisión de pertenencia (nunca se envía al ejecutor físico)."""
+        return self.kind in MEMBERSHIP_OPERATION_KINDS
+
+    @property
     def execution_class(self) -> OperationExecutionClass:
         """Only unambiguous new-file copies are auto-authorizable.
 
@@ -89,6 +105,11 @@ class PlannedOperation:
         """
         if self.blockers:
             return OperationExecutionClass.BLOCKED
+        if self.kind is OperationKind.UNDECIDED:
+            # Sin acción elegida: nunca se autoriza ni se ejecuta.
+            return OperationExecutionClass.BLOCKED
+        if self.is_membership:
+            return OperationExecutionClass.REQUIRES_AUTHORIZATION
         if (
             self.kind is OperationKind.COPY_NEW
             and self.precondition.destination_absent

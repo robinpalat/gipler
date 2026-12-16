@@ -209,9 +209,9 @@ class MainViewTests(unittest.TestCase):
         window._show_inicio()
         self.assertIn("Home: global summary", window.status.currentMessage())
         window._show_diferencias()
-        self.assertIn("Differences:", window.status.currentMessage())
+        self.assertIn("Differences", window.reference_footer.message())
         window._show_profile_admin("excluidos")
-        self.assertIn("Files excluded from the workspace", window.status.currentMessage())
+        self.assertEqual(window.reference_footer.message(), "Excluded")
 
     def test_english_admin_pages_and_plural_words(self):
         self._install_english()

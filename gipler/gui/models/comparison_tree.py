@@ -13,6 +13,7 @@ from PySide6.QtCore import QAbstractItemModel, QCoreApplication, QModelIndex, Qt
 from PySide6.QtGui import QColor
 
 from gipler.gui import icons
+from gipler.gui.file_area import FILE_MARKERS_ROLE, FILE_NAME_ROLE
 from gipler.report import (
     display_axis_b,
     markers,
@@ -255,6 +256,10 @@ class ComparisonTreeModel(QAbstractItemModel):
         node = self._node_for(index)
         if role == Qt.UserRole + 1:
             return node.path
+        if role == FILE_NAME_ROLE:
+            return node.name
+        if role == FILE_MARKERS_ROLE:
+            return markers(node.row) if node.row is not None else ""
         if role == TEMPORAL_INDICATOR_ROLE:
             if (
                 index.column() == 0
@@ -282,24 +287,19 @@ class ComparisonTreeModel(QAbstractItemModel):
                 return text
             return node.path
         if role == Qt.CheckStateRole:
-            if index.column() == 0 and node.row is not None:
-                if self.commit_mode:
-                    if node.path not in self.commit_eligible:
-                        return None
-                    return (
-                        Qt.Checked
-                        if node.path in self.commit_selected
-                        else Qt.Unchecked
-                    )
-                key = selection_key_for(node.row)
-                if key is None:
-                    return None
-                if (
-                    self.eligible_keys is not None
-                    and key not in self.eligible_keys
-                ):
-                    return None
-                return Qt.Checked if key in self.checked_keys else Qt.Unchecked
+            # Sólo la preparación Git usa casillas; el resto de vistas no
+            # expone ningún estado de verificación (ni espacio reservado).
+            if (
+                self.commit_mode
+                and index.column() == 0
+                and node.row is not None
+                and node.path in self.commit_eligible
+            ):
+                return (
+                    Qt.Checked
+                    if node.path in self.commit_selected
+                    else Qt.Unchecked
+                )
             return None
         if role == Qt.ForegroundRole and index.column() == 0 and node.row is not None:
             color = color_for_row(node.row, self.semantic_theme)
@@ -323,7 +323,13 @@ class ComparisonTreeModel(QAbstractItemModel):
         return None
 
     def headerData(self, section: int, orientation, role: int = Qt.DisplayRole):
-        if role != Qt.DisplayRole or orientation != Qt.Horizontal:
+        if orientation != Qt.Horizontal:
+            return None
+        if role == Qt.TextAlignmentRole:
+            # Alineación explícita por sección: izquierda y centrado vertical
+            # (Name, Git status, Warnings y cualquier otra cabecera).
+            return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        if role != Qt.DisplayRole:
             return None
         return tuple(
             QCoreApplication.translate("Gipler.Compare", text)
@@ -370,17 +376,14 @@ class ComparisonTreeModel(QAbstractItemModel):
         base |= Qt.ItemIsEnabled | Qt.ItemIsSelectable
         if index.column() == 0 and index.isValid():
             node = self._node_for(index)
-            if self.commit_mode:
-                if node.row is not None and node.path in self.commit_eligible:
-                    base |= Qt.ItemIsUserCheckable
-            else:
-                key = selection_key_for(node.row) if node.row is not None else None
-                if (
-                    node.row is not None
-                    and key is not None
-                    and (self.eligible_keys is None or key in self.eligible_keys)
-                ):
-                    base |= Qt.ItemIsUserCheckable
+            # Fuera de la vista Git no hay casillas: la selección múltiple
+            # pertenece a Planificar operaciones y a la preparación Git.
+            if (
+                self.commit_mode
+                and node.row is not None
+                and node.path in self.commit_eligible
+            ):
+                base |= Qt.ItemIsUserCheckable
         return base
 
     def set_commit_eligible(self, paths) -> None:

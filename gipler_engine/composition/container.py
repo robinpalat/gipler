@@ -50,6 +50,10 @@ from ..infrastructure.git.observer_cli import GitObserverCli
 from ..infrastructure.persistence.evidence_reader import SqliteEvidenceSnapshotReader
 from ..infrastructure.persistence.evidence_store import SqliteOperationEvidenceStore
 from ..infrastructure.persistence.destination_lock import LocalDestinationFileLocker
+from ..infrastructure.persistence.identity_store import (
+    SqliteIdentityStore,
+    identity_database_path,
+)
 from ..infrastructure.persistence.psr_store import SqliteReferenceSnapshotStore
 from ..infrastructure.persistence.rule_store import FileMembershipRuleRepository
 from ..infrastructure.persistence.workspace_store import FileWorkspaceRepository
@@ -57,6 +61,7 @@ from ..infrastructure.publishing.directory_creator import SafeDirectoryCreator
 from ..infrastructure.publishing.file_deleter import LocalSafeFileDeleter
 from ..infrastructure.publishing.safe_publisher import LocalSafePublisher
 from ..infrastructure.publishing.temp_artifacts import LocalTemporaryArtifactManager
+from ..identity import IdentitySubsystem
 from ..infrastructure.runtime.clock import SystemClock
 from ..infrastructure.runtime.event_bus import InProcessEventPublisher
 from ..infrastructure.runtime.psr_task_executor import PsrTaskExecutor
@@ -112,6 +117,7 @@ class EngineContainer:
     authority: object | None = None
     authority_config: object | None = None
     authority_runtime: object | None = None
+    identity: object | None = None
     _state: EngineLifecycleState = field(
         init=False, default=EngineLifecycleState.INITIALIZED
     )
@@ -271,6 +277,16 @@ class EngineContainer:
                 errors.append(
                     f"authority runtime close: {type(exc).__name__}: {exc}"
                 )
+            try:
+                identity = self.identity
+                if identity is not None:
+                    close = getattr(identity, "close", None)
+                    if callable(close):
+                        close()
+            except Exception as exc:
+                errors.append(
+                    f"identity close: {type(exc).__name__}: {exc}"
+                )
 
             with self._state_lock:
                 self._state = EngineLifecycleState.SHUTDOWN_COMPLETE
@@ -389,6 +405,7 @@ def build_engine(
         safe_publisher, evidence_store, revalidation, executor,
         plans=plan_store, clock=clock, directory_creator=directory_creator,
         authority_required=authority is not None,
+        membership_applier=workspace_service.apply_membership_decisions,
     )
     execution.file_executor.deleter = LocalSafeFileDeleter()
     tree_structure = TreeStructureCreationService(
@@ -419,6 +436,13 @@ def build_engine(
         recovery_planner, recovery, evidence_store, safe_publisher,
         authority=authority,
     )
+    identity = IdentitySubsystem()
+    if workspace_id and config_root:
+        identity = IdentitySubsystem(
+            SqliteIdentityStore(
+                identity_database_path(config_root, workspace_id)
+            )
+        )
     container = EngineContainer(
         facade=EngineFacadeService(
             workspace_service,
@@ -489,6 +513,7 @@ def build_engine(
         authority=authority,
         authority_config=authority_config,
         authority_runtime=authority_runtime,
+        identity=identity,
     )
     try:
         container.mark_running()

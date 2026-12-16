@@ -67,8 +67,6 @@ class AnalysisActivityIndicatorTests(unittest.TestCase):
                     page.restore_button,
                     page.rule_button,
                     page.preview_migration_button,
-                    page.engine_add_button,
-                    page.engine_remove_button,
                 )
             )
         for widget in widgets:

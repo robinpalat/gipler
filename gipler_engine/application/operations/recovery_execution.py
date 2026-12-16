@@ -13,6 +13,7 @@ from ...contracts.read_models import (
     RecoveryIncidentView,
 )
 from ...contracts.results import (
+    EXECUTABLE_RECOVERY_ACTIONS,
     RecoveryActionType,
     RecoveryExecutionState,
     RecoveryPlanState,
@@ -30,10 +31,7 @@ class RecoveryActionExecutor:
     performs automatic recovery at startup.
     """
 
-    _EXECUTABLE = {
-        RecoveryActionType.REMOVE_STAGING,
-        RecoveryActionType.RESTORE_PREVIOUS_CONTENT,
-    }
+    _EXECUTABLE = EXECUTABLE_RECOVERY_ACTIONS
 
     def __init__(self, planner, recovery_service, evidence_store,
                  safe_publisher, authority=None) -> None:
@@ -116,6 +114,18 @@ class RecoveryActionExecutor:
             return self._blocked(
                 plan.intent_id, action.action_id, plan,
                 "action is no longer admissible under current evidence",
+                action.action_type,
+            )
+        # La procedencia histórica se revalida aquí: no basta con que las
+        # raíces del plan coincidan con las del comando.
+        if not current.context.historical_verified:
+            return self._blocked(
+                plan.intent_id, action.action_id, plan,
+                "historical root provenance is not verified: "
+                + (
+                    current.context.historical_error
+                    or "unknown reason"
+                ),
                 action.action_type,
             )
         try:

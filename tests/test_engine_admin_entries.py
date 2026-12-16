@@ -26,7 +26,7 @@ def test_admin_entries_expose_e_r_i_r_x_r_origins_and_kinds(tmp_path: Path) -> N
     (master / "vendor").mkdir()
     (reference / "ref-dir").mkdir()
 
-    container = build_engine(str(tmp_path / "config"))
+    container = build_engine(str(tmp_path / "config"), ":memory:")
     try:
         workspace = container.facade.create_workspace(CreateWorkspace(
             "W",
@@ -75,7 +75,7 @@ def test_admin_entries_reconstruct_after_container_reopen(tmp_path: Path) -> Non
     (master / "tests").mkdir()
     (master / "tests" / "a.txt").write_text("a", encoding="utf-8")
 
-    container = build_engine(str(tmp_path / "config"))
+    container = build_engine(str(tmp_path / "config"), ":memory:")
     try:
         workspace = container.facade.create_workspace(CreateWorkspace(
             "W",
@@ -101,7 +101,7 @@ def test_admin_entries_reconstruct_after_container_reopen(tmp_path: Path) -> Non
     finally:
         container.shutdown(timeout_seconds=1.0)
 
-    reopened = build_engine(str(tmp_path / "config"))
+    reopened = build_engine(str(tmp_path / "config"), ":memory:")
     try:
         view = reopened.facade.open_workspace(OpenWorkspace("ws-admin-reopen"))
         entries = reopened.facade.get_reference_admin_entries(

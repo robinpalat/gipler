@@ -11,6 +11,7 @@ from ...contracts.read_models import (
     RecoveryIncidentView,
 )
 from ...contracts.results import RecoveryCondition, ReconciliationClassification
+from ...domain.operations.plan import OperationDirection
 
 
 class OperationRecoveryService:
@@ -67,9 +68,6 @@ class OperationRecoveryService:
             raise NotFound(f"intent not found: {query.intent_id}")
         return self._incident(snapshot, query)
 
-    def reconcile(self, intent_id: str | None = None) -> object:
-        raise NotImplementedError("recovery actions are outside this increment")
-
     def get_recovery_report(self, intent_id: str):
         from ...contracts.read_models import RecoveryReport
 
@@ -93,9 +91,17 @@ class OperationRecoveryService:
         intent = snapshot.intent
         if intent is None:
             raise ValueError("snapshot has no intent")
-        master_root, reference_root, context_verified, context_error, missing = (
-            self._resolve_context(intent, query)
-        )
+        (
+            master_root,
+            reference_root,
+            context_verified,
+            context_error,
+            missing,
+            historical_master,
+            historical_reference,
+            historical_verified,
+            historical_error,
+        ) = self._resolve_context(intent, query)
         diagnosis = self.diagnostics.diagnose(ReconciliationDiagnosisQuery(
             intent.intent_id, master_root, reference_root
         ))
@@ -310,6 +316,11 @@ class OperationRecoveryService:
             master_root=master_root,
             reference_root=reference_root,
             journal_error=diagnosis.journal_error,
+            historical_master_root=historical_master,
+            historical_reference_root=historical_reference,
+            historical_verified=historical_verified,
+            historical_error=historical_error,
+            physical_verified=False,
         )
 
     @staticmethod
@@ -372,12 +383,51 @@ class OperationRecoveryService:
             missing.append("reference_root")
         if not query.workspace_id:
             context_verified = False
+
+        # Procedencia histórica: raíces registradas por la ejecución
+        # interrumpida, independientes de la configuración actual.
+        source, destination, direction = _historical_roots(intent)
+        historical_master = ""
+        historical_reference = ""
+        historical_verified = False
+        historical_error = ""
+        if not source or not destination:
+            historical_error = (
+                "the intent does not record its physical execution roots"
+            )
+        elif direction == OperationDirection.MASTER_TO_REFERENCE.value:
+            historical_master, historical_reference = source, destination
+        elif direction == OperationDirection.REFERENCE_TO_MASTER.value:
+            historical_master, historical_reference = destination, source
+        else:
+            historical_error = (
+                "the intent direction is missing or ambiguous"
+            )
+        if not historical_error:
+            if not master_root or not reference_root:
+                historical_error = (
+                    "the queried roots cannot be resolved for the intent"
+                )
+            elif not (
+                _same_path(master_root, historical_master)
+                and _same_path(reference_root, historical_reference)
+            ):
+                historical_error = (
+                    "the queried roots do not match the roots recorded by "
+                    "the interrupted execution"
+                )
+            else:
+                historical_verified = True
         return (
             master_root,
             reference_root,
             context_verified,
             context_error,
             tuple(missing),
+            historical_master,
+            historical_reference,
+            historical_verified,
+            historical_error,
         )
 
 
@@ -385,3 +435,28 @@ def _same_path(first: str, second: str) -> bool:
     return os.path.abspath(os.path.expanduser(first)) == os.path.abspath(
         os.path.expanduser(second)
     )
+
+
+def _historical_roots(intent) -> tuple[str, str, str]:
+    """Raíces físicas registradas al ejecutar (source, destination, direction).
+
+    Se prefieren los campos del intent y se recurre a sus precondiciones
+    durables, que también las registran.
+    """
+    preconditions = getattr(intent, "preconditions", {}) or {}
+    source = str(
+        getattr(intent, "source_root_path", "")
+        or preconditions.get("source_root", "")
+        or ""
+    )
+    destination = str(
+        getattr(intent, "destination_root_path", "")
+        or preconditions.get("destination_root", "")
+        or ""
+    )
+    direction = str(
+        getattr(intent, "direction", "")
+        or preconditions.get("direction", "")
+        or ""
+    )
+    return source, destination, direction

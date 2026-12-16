@@ -115,7 +115,14 @@ class FilterModel(QSortFilterProxyModel):
         if self.axis_b:
             if self.git_mode:
                 statuses = getattr(row, "git_statuses", frozenset())
-                if self.axis_b == "unstaged_changes":
+                if self.axis_b == "pendientes":
+                    # Vista agregada: cualquier cambio aún sin confirmar.
+                    if not (
+                        {"staged", "modified_unstaged", "untracked", "conflicts"}
+                        & statuses
+                    ):
+                        return False
+                elif self.axis_b == "unstaged_changes":
                     if not ({"modified_unstaged", "untracked"} & statuses):
                         return False
                 elif self.axis_b not in statuses:

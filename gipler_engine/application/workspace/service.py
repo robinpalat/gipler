@@ -253,6 +253,39 @@ class WorkspaceService:
                 command.expected_revision,
             )
 
+    def apply_membership_decisions(
+        self,
+        workspace_id: str,
+        reference_id: str,
+        decisions: tuple[tuple[str, str], ...],
+        expected_revision: str = "",
+    ) -> WorkspaceConfigView:
+        """Añade sólo las decisiones indicadas, conservando el resto de reglas.
+
+        Lee las reglas vigentes y guarda con la revisión esperada: si el
+        workspace cambió desde que se planificó, la escritura falla con
+        StaleRevision en lugar de sobrescribir cambios concurrentes.
+        """
+        config = self._load(workspace_id)
+        current = tuple(
+            (str(rule.domain), str(rule.relative_path))
+            for rule in config.rules
+            if str(rule.reference_id) == str(reference_id)
+        )
+        updated = list(current)
+        for domain, relative_path in decisions:
+            pair = (str(domain), str(relative_path))
+            if pair not in updated:
+                updated.append(pair)
+        if tuple(updated) == current:
+            return self.open_workspace(OpenWorkspace(workspace_id))
+        return self.update_membership_rules(UpdateMembershipRules(
+            workspace_id,
+            reference_id,
+            expected_revision or config.revision_id,
+            tuple(updated),
+        ))
+
     def update_reference_scope(self, command: UpdateReferenceScope) -> WorkspaceConfigView:
         with self._sync_operation(), self._mutation(command.workspace_id):
             config = self._load(command.workspace_id)

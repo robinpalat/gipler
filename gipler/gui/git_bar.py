@@ -1071,6 +1071,7 @@ class GitBar(QWidget):
     message = Signal(str)
     repository_changed = Signal(str)
     status_changed = Signal(object)
+    context_changed = Signal(str, str)
     files_ready = Signal(object, object, str)
     stage_requested = Signal()
     unstage_requested = Signal()
@@ -1177,7 +1178,10 @@ class GitBar(QWidget):
             button: button.toolTip() for button in self.action_buttons
         }
         if self._owns_context:
-            row.addWidget(self.context_label)
+            # Sigue existiendo como soporte interno (texto/tooltip), pero se
+            # presenta en el pie de página, no junto a los controles.
+            self.context_label.setParent(self)
+            self.context_label.setVisible(False)
         row.addWidget(self.fetch_button)
         row.addWidget(self.pull_button)
         row.addWidget(self.push_button)
@@ -1188,16 +1192,17 @@ class GitBar(QWidget):
 
         self.commit_compose = QWidget(self)
         self.commit_compose.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.commit_compose.setFixedHeight(28)
-        self.commit_compose.setFixedWidth(244)
+        # El campo de texto mide 34 px por su estilo (borde + padding): el
+        # contenedor debe dejar ver su borde inferior completo.
+        self.commit_compose.setFixedHeight(34)
+        self.commit_compose.setFixedWidth(300)
         compose_layout = QHBoxLayout(self.commit_compose)
         compose_layout.setContentsMargins(0, 0, 0, 0)
         compose_layout.setSpacing(4)
         self.commit_edit = CommitMessageEdit(self.commit_compose)
         self.commit_edit.setPlaceholderText(_git_text("Mensaje del commit…"))
         self.commit_edit.setAccessibleName(_git_text("Mensaje del commit"))
-        self.commit_edit.setFixedWidth(180)
-        self.commit_edit.setFixedHeight(26)
+        self.commit_edit.setFixedWidth(236)
         self.commit_edit.setToolTip(
             _git_text("Escriba el mensaje y pulse Enter para confirmar; Escape cancela.")
         )
@@ -1468,6 +1473,9 @@ class GitBar(QWidget):
         if self._owns_context or self._active:
             self.context_label.setText(self._context_text)
             self.context_label.setToolTip(self._context_tooltip)
+            self.context_changed.emit(
+                self._context_text, self._context_tooltip
+            )
 
     def refresh_context(self) -> None:
         """Aplica el texto almacenado al bloque contextual compartido."""
@@ -1548,7 +1556,11 @@ class GitBar(QWidget):
         self.stage_button.setEnabled(stage_enabled)
         self.unstage_button.setEnabled(unstage_enabled)
         self.commit_button.setEnabled(commit_enabled)
-        self.refresh_button.setEnabled(ready)
+        # El refresco se puede encolar aunque haya una consulta en curso:
+        # nunca se descarta una petición del usuario.
+        self.refresh_button.setEnabled(
+            self._available and self.isEnabled()
+        )
         self.commit_edit.setEnabled(ready)
         self.commit_accept.setEnabled(commit_enabled)
         self.commit_cancel.setEnabled(ready)

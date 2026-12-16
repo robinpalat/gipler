@@ -103,6 +103,21 @@ def test_infrastructure_does_not_import_domain_or_application() -> None:
     assert not violations, "\n".join(violations)
 
 
+def test_identity_imports_only_contracts_and_self() -> None:
+    identity_root = ENGINE / "identity"
+    violations: list[str] = []
+    for path in identity_root.rglob("*.py"):
+        for imported in _imports(path):
+            if imported.startswith("gipler_engine.") and not (
+                _prefix(imported, "contracts")
+                or _prefix(imported, "identity")
+            ):
+                violations.append(
+                    f"{path}: identity imports {imported}"
+                )
+    assert not violations, "\n".join(violations)
+
+
 def test_presentation_depends_only_on_contracts() -> None:
     violations: list[str] = []
     for path in (ENGINE / "presentation_adapters").rglob("*.py"):

@@ -35,7 +35,7 @@ class FilterComboBox(QComboBox):
         self.filter_button = QToolButton(self)
         self.filter_button.setObjectName("embeddedFilterButton")
         self.filter_button.setAutoRaise(True)
-        self.filter_button.setIconSize(QSize(14, 14))
+        self.filter_button.setIconSize(QSize(18, 18))
         self.filter_button.setFixedSize(self._BUTTON_SIZE, self._BUTTON_SIZE)
         self.filter_button.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonIconOnly

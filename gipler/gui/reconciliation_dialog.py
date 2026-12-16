@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from gipler.gui.error_presentation import error_code, error_detail
+from gipler_engine.contracts.results import EXECUTABLE_RECOVERY_ACTIONS
 from gipler.gui.identity import apply_window_icon
 
 
@@ -44,6 +45,7 @@ class ReconciliationDialog(QDialog):
         self._incident_views: dict[str, object] = {}
         self._execution_attempted = False
         self._cleared_reported = False
+        self._recovery_assessments: dict[str, object] = {}
         self.setWindowTitle(recon_text("Resolver reconciliación"))
         apply_window_icon(self)
         self.setMinimumSize(760, 560)
@@ -106,8 +108,13 @@ class ReconciliationDialog(QDialog):
         self.execute_button.clicked.connect(self.execute_action)
         self.close_button = QPushButton(recon_text("Cerrar"))
         self.close_button.clicked.connect(self.accept)
+        self.recover_button = QPushButton(recon_text("Recuperar ejecución…"))
+        self.recover_button.setEnabled(False)
+        self.recover_button.clicked.connect(self.recover_execution)
+        self.pending_list.currentItemChanged.connect(self._on_pending_selected)
         buttons.addWidget(self.refresh_button)
         buttons.addStretch(1)
+        buttons.addWidget(self.recover_button)
         buttons.addWidget(self.validate_button)
         buttons.addWidget(self.execute_button)
         buttons.addWidget(self.close_button)
@@ -184,16 +191,36 @@ class ReconciliationDialog(QDialog):
             )
 
         scoped = self._scoped_pending(pending)
+        self._recovery_assessments = {}
         for record in pending:
             path = str(getattr(record, "relative_path", "") or "")
+            execution_id = str(getattr(record, "execution_id", "") or "")
+            assessment = None
+            try:
+                assessment = self.facade.assess_execution_recovery(
+                    execution_id
+                )
+            except Exception:  # noqa: BLE001 - la lista sigue siendo legible
+                assessment = None
+            if assessment is not None:
+                self._recovery_assessments[execution_id] = assessment
+            marker = (
+                recon_text(" · recuperable")
+                if assessment is not None and assessment.recoverable
+                else ""
+            )
             label = (
                 f"{getattr(record, 'state', '')} · "
                 f"{getattr(record, 'reference_id', '') or '—'} · "
                 f"{path or getattr(record, 'plan_id', '') or '—'} · "
-                f"{getattr(record, 'execution_id', '')}"
+                f"{execution_id}{marker}"
             )
             item = QListWidgetItem(label)
-            item.setToolTip(str(getattr(record, "message", "") or ""))
+            item.setData(Qt.ItemDataRole.UserRole, execution_id)
+            tooltip = str(getattr(record, "message", "") or "")
+            if assessment is not None and assessment.reason:
+                tooltip = f"{tooltip}\n{assessment.reason}".strip()
+            item.setToolTip(tooltip)
             if record not in scoped:
                 item.setForeground(Qt.GlobalColor.darkGray)
             self.pending_list.addItem(item)
@@ -276,6 +303,31 @@ class ReconciliationDialog(QDialog):
                 ) or "—"
             ),
         ]
+        lines.append(
+            recon_text("Raíces actuales: maestro %1 · referencia %2")
+            .replace("%1", view.master_root or "—")
+            .replace("%2", view.reference_root or "—")
+        )
+        lines.append(
+            recon_text("Raíces de la ejecución: maestro %1 · referencia %2")
+            .replace("%1", view.historical_master_root or "—")
+            .replace("%2", view.historical_reference_root or "—")
+        )
+        if view.historical_verified:
+            lines.append(recon_text(
+                "Procedencia verificada: las raíces coinciden con la "
+                "ejecución registrada."
+            ))
+        else:
+            lines.append(
+                recon_text("Procedencia NO verificada: ")
+                + (view.historical_error or recon_text("sin evidencia"))
+            )
+        if not view.physical_verified:
+            lines.append(recon_text(
+                "Identidad física de las raíces (dispositivo/inodo): no "
+                "registrada en la ejecución."
+            ))
         if view.uncertainties:
             lines.append(
                 recon_text("Incógnitas: ") + ", ".join(view.uncertainties)
@@ -302,11 +354,14 @@ class ReconciliationDialog(QDialog):
             certainty = getattr(
                 action.certainty, "value", action.certainty
             )
+            executable = action.action_type in EXECUTABLE_RECOVERY_ACTIONS
             label = (
                 f"{kind} · {action.target or '—'} · {certainty}"
                 + ("" if admissible else
                    recon_text(" · no admisible: ") + (action.reason or ""))
             )
+            if admissible and not executable:
+                label += recon_text(" · informativa")
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, action)
             tips = []
@@ -343,9 +398,76 @@ class ReconciliationDialog(QDialog):
         has_plan = self._plan is not None
         self.validate_button.setEnabled(has_plan)
         action = self._selected_action()
+        executable = (
+            action is not None
+            and action.action_type in EXECUTABLE_RECOVERY_ACTIONS
+        )
         self.execute_button.setEnabled(
-            has_plan and action is not None
+            has_plan and executable
             and bool(getattr(action, "admissible", False))
+        )
+        item = self.pending_list.currentItem()
+        execution_id = (
+            str(item.data(Qt.ItemDataRole.UserRole) or "")
+            if item is not None else ""
+        )
+        assessment = self._recovery_assessments.get(execution_id)
+        self.recover_button.setEnabled(
+            assessment is not None and bool(assessment.recoverable)
+        )
+
+    def _on_pending_selected(self, current, _previous=None) -> None:
+        if current is not None:
+            execution_id = str(
+                current.data(Qt.ItemDataRole.UserRole) or ""
+            )
+            assessment = self._recovery_assessments.get(execution_id)
+            if assessment is not None:
+                if assessment.recoverable:
+                    self._set_result(
+                        recon_text("Recuperable: ") + assessment.reason
+                    )
+                else:
+                    self._set_result(
+                        recon_text("No verificable: ") + assessment.reason
+                    )
+        self._update_buttons()
+
+    def recover_execution(self) -> None:
+        item = self.pending_list.currentItem()
+        execution_id = (
+            str(item.data(Qt.ItemDataRole.UserRole) or "")
+            if item is not None else ""
+        )
+        assessment = self._recovery_assessments.get(execution_id)
+        if not execution_id or assessment is None or not assessment.recoverable:
+            self._set_result(recon_text("Seleccione una ejecución recuperable."))
+            return
+        answer = QMessageBox.question(
+            self,
+            recon_text("Recuperar ejecución"),
+            recon_text(
+                "¿Marcar la ejecución %1 como pendiente de reconciliación? "
+                "Su propietario registrado ya no está activo."
+            ).replace("%1", execution_id),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.facade.recover_abandoned_execution(execution_id)
+        except Exception as exc:  # noqa: BLE001
+            self._set_result(
+                recon_text("No se pudo recuperar la ejecución: ")
+                + f"{error_code(exc)}: {error_detail(exc)}"
+            )
+            return
+        self.refresh()
+        self._set_result(
+            recon_text(
+                "Ejecución %1 marcada como pendiente de reconciliación."
+            ).replace("%1", execution_id)
         )
 
     # -- operations ------------------------------------------------------
@@ -380,6 +502,11 @@ class ReconciliationDialog(QDialog):
             self._set_result(
                 recon_text("La acción no es admisible: ") + (action.reason or "")
             )
+            return
+        if action.action_type not in EXECUTABLE_RECOVERY_ACTIONS:
+            self._set_result(recon_text(
+                "Esta acción es informativa; no se ejecuta."
+            ))
             return
         kind = getattr(action.action_type, "value", action.action_type)
         risks = "\n".join(f"• {item}" for item in action.risks) or recon_text(

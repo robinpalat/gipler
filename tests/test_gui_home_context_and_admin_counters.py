@@ -243,12 +243,14 @@ def test_comparison_context_moves_to_home_summary_header(tmp_path: Path):
 
         left, top, right, bottom = geometry(label)
         header_left, header_top, _header_right, _header_bottom = geometry(header)
+        list_left, list_top, _list_right, _list_bottom = geometry(panel.list)
         panel_left = panel.mapTo(window, panel.rect().topLeft()).x()
         panel_right = panel.mapTo(window, panel.rect().topRight()).x()
         assert panel_left <= left < right <= panel_right
-        assert bottom < header_top
-        assert header_top - bottom >= 8
-        assert left + 14 == header_left
+        # La franja se sitúa encima de la lista de archivos.
+        assert bottom < list_top
+        assert left == list_left
+        assert header.isVisible()
         assert window.global_refresh_button.isVisible()
         assert (
             window.global_refresh_button.parent()
@@ -261,10 +263,10 @@ def test_comparison_context_moves_to_home_summary_header(tmp_path: Path):
         window.resize(900, 700)
         app.processEvents()
         left, top, right, bottom = geometry(label)
-        _header_left, header_top, _header_right, _header_bottom = geometry(header)
+        _list_left, list_top, _list_right, _list_bottom = geometry(panel.list)
         assert label.isVisible()
         assert right > left
-        assert bottom < header_top
+        assert bottom < list_top
 
         label.set_context(
             "Directorio-Master-con-un-nombre-extraordinariamente-largo",

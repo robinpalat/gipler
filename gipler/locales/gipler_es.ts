@@ -298,6 +298,22 @@
         <numerusform>Vista: %1 · %n archivos visibles · seleccionados: %3</numerusform>
       </translation>
     </message>
+    <message>
+      <source>Maestro: %1</source>
+      <translation>Maestro: %1</translation>
+    </message>
+    <message>
+      <source>disponible</source>
+      <translation>disponible</translation>
+    </message>
+    <message>
+      <source>no disponible</source>
+      <translation>no disponible</translation>
+    </message>
+    <message>
+      <source>Archivos: %1</source>
+      <translation>Archivos: %1</translation>
+    </message>
   </context>
   <context>
     <name>Gipler.Copy</name>
@@ -1092,6 +1108,18 @@ Esta incorporación modifica el Master global y puede afectar otras Referencias.
       <translation>No se pudo abrir el espacio de trabajo</translation>
     </message>
     <message>
+      <source>El espacio de trabajo no se pudo preparar:
+
+La preparación terminó sin resultado.
+
+Se mantiene el espacio actual.</source>
+      <translation>El espacio de trabajo no se pudo preparar:
+
+La preparación terminó sin resultado.
+
+Se mantiene el espacio actual.</translation>
+    </message>
+    <message>
       <source>Espacio de trabajo no disponible</source>
       <translation>Espacio de trabajo no disponible</translation>
     </message>
@@ -1401,6 +1429,14 @@ Esta incorporación modifica el Master global y puede afectar otras Referencias.
     <message>
       <source>Resuelva todos los conflictos antes de reemplazar un original.</source>
       <translation>Resuelva todos los conflictos antes de reemplazar un original.</translation>
+    </message>
+    <message>
+      <source>Seleccionar todo</source>
+      <translation>Seleccionar todo</translation>
+    </message>
+    <message>
+      <source>Deseleccionar todo</source>
+      <translation>Deseleccionar todo</translation>
     </message>
   </context>
   <context>
@@ -1836,6 +1872,74 @@ La acción puede modificar archivos del espacio de trabajo.</translation>
     <message>
       <source>La reconciliación requiere el motor de operaciones.</source>
       <translation>La reconciliación requiere el motor de operaciones.</translation>
+    </message>
+    <message>
+      <source>Raíces actuales: maestro %1 · referencia %2</source>
+      <translation>Raíces actuales: maestro %1 · referencia %2</translation>
+    </message>
+    <message>
+      <source>Raíces de la ejecución: maestro %1 · referencia %2</source>
+      <translation>Raíces de la ejecución: maestro %1 · referencia %2</translation>
+    </message>
+    <message>
+      <source>Procedencia verificada: las raíces coinciden con la ejecución registrada.</source>
+      <translation>Procedencia verificada: las raíces coinciden con la ejecución registrada.</translation>
+    </message>
+    <message>
+      <source>Procedencia NO verificada: </source>
+      <translation>Procedencia NO verificada: </translation>
+    </message>
+    <message>
+      <source>sin evidencia</source>
+      <translation>sin evidencia</translation>
+    </message>
+    <message>
+      <source>Identidad física de las raíces (dispositivo/inodo): no registrada en la ejecución.</source>
+      <translation>Identidad física de las raíces (dispositivo/inodo): no registrada en la ejecución.</translation>
+    </message>
+    <message>
+      <source> · informativa</source>
+      <translation> · informativa</translation>
+    </message>
+    <message>
+      <source> · recuperable</source>
+      <translation> · recuperable</translation>
+    </message>
+    <message>
+      <source>Recuperar ejecución…</source>
+      <translation>Recuperar ejecución…</translation>
+    </message>
+    <message>
+      <source>Recuperar ejecución</source>
+      <translation>Recuperar ejecución</translation>
+    </message>
+    <message>
+      <source>¿Marcar la ejecución %1 como pendiente de reconciliación? Su propietario registrado ya no está activo.</source>
+      <translation>¿Marcar la ejecución %1 como pendiente de reconciliación? Su propietario registrado ya no está activo.</translation>
+    </message>
+    <message>
+      <source>Seleccione una ejecución recuperable.</source>
+      <translation>Seleccione una ejecución recuperable.</translation>
+    </message>
+    <message>
+      <source>No se pudo recuperar la ejecución: </source>
+      <translation>No se pudo recuperar la ejecución: </translation>
+    </message>
+    <message>
+      <source>Ejecución %1 marcada como pendiente de reconciliación.</source>
+      <translation>Ejecución %1 marcada como pendiente de reconciliación.</translation>
+    </message>
+    <message>
+      <source>Recuperable: </source>
+      <translation>Recuperable: </translation>
+    </message>
+    <message>
+      <source>No verificable: </source>
+      <translation>No verificable: </translation>
+    </message>
+    <message>
+      <source>Esta acción es informativa; no se ejecuta.</source>
+      <translation>Esta acción es informativa; no se ejecuta.</translation>
     </message>
   </context>
 </TS>

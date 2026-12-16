@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtCore import QModelIndex, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -241,16 +241,12 @@ class GitViewTests(unittest.TestCase):
         sync_alignment = int(shared.alignment())
         sync_object_name = shared.objectName()
         self.assertIn("visibles", sync_text)
-        sync_right = shared.mapTo(window, shared.rect().topRight()).x()
-        self.assertLessEqual(
-            sync_right,
-            window.search_button.mapTo(
-                window, window.search_button.rect().topLeft()
-            ).x(),
-        )
+        # El contador ya no ocupa espacio en el toolbar: la etiqueta
+        # dinámica inferior es la que presenta esa información.
+        self.assertFalse(shared.isVisible())
         self._select_git_mode(window)
         self.assertTrue(_wait_until(lambda: git_bar.available))
-        self.assertEqual(window.axis_b_box.currentData(), "unstaged_changes")
+        self.assertEqual(window.axis_b_box.currentData(), "pendientes")
 
         self.assertFalse(window.sync_toolbar_controls.isVisible())
         self.assertTrue(window.git_bar_stack.isVisible())
@@ -260,23 +256,15 @@ class GitViewTests(unittest.TestCase):
         self.assertTrue(git_bar.commit_button.isVisible())
         self.assertIs(window.context_label, shared)
         self.assertIs(window.visible_counter, shared)
-        self.assertEqual(shared.objectName(), sync_object_name)
-        self.assertEqual(int(shared.alignment()), sync_alignment)
-        self.assertEqual(shared.font(), sync_font)
-        self.assertEqual(shared.text(), git_bar.status.summary)
-        self.assertTrue(shared.isVisible())
-        self.assertLess(
-            shared.mapTo(window, shared.rect().topRight()).x(),
-            git_bar.fetch_button.mapTo(
-                window, git_bar.fetch_button.rect().topLeft()
-            ).x(),
-        )
-        self.assertLessEqual(
-            shared.mapTo(
-                window.filter_bar, shared.rect().topRight()
-            ).x(),
-            window.filter_bar.rect().right(),
-        )
+        # La etiqueta de rama/estado Git vive dentro del propio GitBar,
+        # no en la toolbar superior compartida.
+        git_label = git_bar.context_label
+        self.assertEqual(git_label.objectName(), sync_object_name)
+        self.assertEqual(git_label.text(), git_bar.status.summary)
+        # Ya no se muestra junto a los controles: vive en el pie de página.
+        self.assertFalse(git_label.isVisible())
+        self.assertIs(git_label.parent(), git_bar)
+        self.assertIn(git_bar.status.summary, window.reference_footer.message())
         self.assertFalse(window.search_button.isVisible())
         self.assertTrue(window.filter_button.isVisible())
         toolbar_labels = [
@@ -306,7 +294,11 @@ class GitViewTests(unittest.TestCase):
         APP.processEvents()
         self.assertTrue(git_bar.commit_compose.isVisible())
         self.assertTrue(git_bar.commit_edit.isVisible())
-        self.assertEqual(git_bar.height(), normal_height)
+        # El contenedor adopta la altura real del campo sin superar la
+        # fila de commit (altura fija) ni mover el árbol.
+        self.assertLessEqual(
+            git_bar.height(), window.dest_panel.commit_bar.height()
+        )
         self.assertEqual(
             window.dest_panel.tree.mapTo(
                 window, window.dest_panel.tree.rect().topLeft()
@@ -343,7 +335,7 @@ class GitViewTests(unittest.TestCase):
         self.assertIsNone(window.dev_panel.tree.model())
         self.assertTrue(window.repo_proxy.git_mode)
         self.assertIsNot(window.repo_proxy.sourceModel(), window.tree_model)
-        self.assertEqual(window.axis_b_box.currentData(), "unstaged_changes")
+        self.assertEqual(window.axis_b_box.currentData(), "pendientes")
         labels = [
             window.axis_b_box.itemText(index)
             for index in range(window.axis_b_box.count())
@@ -352,6 +344,7 @@ class GitViewTests(unittest.TestCase):
             labels,
             [
                 "Todos los estados",
+                "Pendientes",
                 "Cambios sin preparar",
                 "Modificados sin preparar",
                 "Preparados",
@@ -514,17 +507,16 @@ class GitViewTests(unittest.TestCase):
             _selected_commit_paths(window), {"modified.txt", "staged.txt"}
         )
         self.assertIn("clean.txt", _eligible_paths(window))
-        self.assertEqual(
-            window.dest_panel.commit_count_label.text(),
-            "Archivos seleccionados: 2",
-        )
+        # El contador vive únicamente en el pie de página.
+        self.assertIn("2 seleccionados", window.reference_footer.message())
+        self.assertFalse(hasattr(window.dest_panel, "commit_count_label"))
         clean_index = _index_for_path(window, "clean.txt")
         self.assertTrue(clean_index.isValid())
         self.assertEqual(
             window.repo_proxy.data(
                 clean_index.siblingAtColumn(1), Qt.DisplayRole
             ),
-            "Modificado sin preparar",
+            "Modificado · Sin preparar",
         )
         color = window.repo_proxy.data(clean_index, Qt.ForegroundRole)
         self.assertEqual(
@@ -556,7 +548,7 @@ class GitViewTests(unittest.TestCase):
             window.repo_proxy.data(
                 fresh_index.siblingAtColumn(1), Qt.DisplayRole
             ),
-            "Nuevo sin preparar",
+            "Nuevo · Sin seguimiento",
         )
 
         window._refresh_git_eligibility()
@@ -572,14 +564,14 @@ class GitViewTests(unittest.TestCase):
             window.repo_proxy.data(
                 clean_index.siblingAtColumn(1), Qt.DisplayRole
             ),
-            "Modificado sin preparar",
+            "Modificado · Sin preparar",
         )
         fresh_index = _index_for_path(window, "fresh.txt")
         self.assertEqual(
             window.repo_proxy.data(
                 fresh_index.siblingAtColumn(1), Qt.DisplayRole
             ),
-            "Nuevo sin preparar",
+            "Nuevo · Sin seguimiento",
         )
         index_after = subprocess.run(
             ["git", "-C", self.git_repo, "diff", "--cached", "--name-only", "-z"],
@@ -601,6 +593,296 @@ class GitViewTests(unittest.TestCase):
         self.assertEqual(window.git_bar_stack.geometry().y(), stack_y)
         self.assertTrue(window.dest_panel.empty_label.isVisible())
         self.assertFalse(window.dest_panel.tree.isVisible())
+
+    def test_git_controls_share_one_row_with_select_all(self):
+        window = self._window()
+        git_bar = window.git_bars["src_git"]
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: git_bar.available))
+        self.assertTrue(window.git_toolbar.isVisible())
+        self.assertIs(window.git_bar_stack.parent(), window.git_toolbar)
+        self.assertIsNone(window.filter_bar.findChild(type(window.git_bar_stack)))
+        # La descripción de rama/estado se traslada al pie de página.
+        self.assertFalse(git_bar.context_label.isVisible())
+        self.assertIn("Git · ", window.reference_footer.message())
+        self.assertIn(git_bar.status.summary, window.reference_footer.message())
+        for button in (
+            git_bar.fetch_button,
+            git_bar.pull_button,
+            git_bar.push_button,
+            git_bar.stage_button,
+            git_bar.unstage_button,
+            git_bar.commit_button,
+            git_bar.refresh_button,
+        ):
+            self.assertTrue(button.isVisible())
+
+        def y_of(widget):
+            return widget.mapTo(window, widget.rect().topLeft()).y()
+
+        def x_range(widget):
+            left = widget.mapTo(window, widget.rect().topLeft()).x()
+            right = widget.mapTo(window, widget.rect().topRight()).x()
+            return left, right
+
+        # Orden vertical: encabezado -> fila única (Seleccionar todos + Git).
+        commit_bar = window.dest_panel.commit_bar
+        self.assertLess(y_of(window.dest_panel.header_row), y_of(commit_bar))
+        self.assertIs(window.git_toolbar.parent(), commit_bar)
+        row_top = y_of(commit_bar)
+        self.assertGreaterEqual(y_of(window.git_toolbar), row_top)
+        self.assertLessEqual(
+            y_of(window.git_toolbar), row_top + commit_bar.height()
+        )
+        self.assertGreaterEqual(
+            y_of(window.dest_panel.select_all_commit), row_top
+        )
+
+        # Checkbox a la izquierda; controles Git agrupados a la derecha.
+        row_left, row_right = x_range(commit_bar)
+        checkbox_left, checkbox_right = x_range(
+            window.dest_panel.select_all_commit
+        )
+        stack_left, stack_right = x_range(window.git_bar_stack)
+        self.assertEqual(checkbox_left, row_left)
+        self.assertGreater(stack_left, checkbox_right)
+        self.assertEqual(stack_right, row_right)
+        # Comparte el ancho del panel derecho, nunca del izquierdo.
+        self.assertEqual(row_left, x_range(window.dest_panel)[0] + 12)
+        self.assertGreater(row_left, x_range(window.dev_panel)[1])
+
+        # Sigue al divisor del splitter (se mueve hacia la izquierda).
+        total = sum(window.splitter.sizes())
+        left = max(120, total // 3)
+        window.splitter.setSizes([left, total - left])
+        APP.processEvents()
+        moved_left, moved_right = x_range(commit_bar)
+        self.assertLess(moved_left, row_left)
+        self.assertEqual(x_range(window.git_bar_stack)[1], moved_right)
+        self.assertGreater(moved_left, x_range(window.dev_panel)[1])
+
+        # Y al redimensionar la ventana.
+        window.resize(1100, 700)
+        APP.processEvents()
+        resized_left, _resized_right = x_range(commit_bar)
+        self.assertEqual(
+            resized_left, x_range(window.dest_panel)[0] + 12
+        )
+        self.assertGreater(resized_left, x_range(window.dev_panel)[1])
+
+        window.axis_a_box.setCurrentIndex(window.axis_a_box.findData("todos"))
+        APP.processEvents()
+        self.assertFalse(window.git_toolbar.isVisible())
+        self.assertFalse(window.git_bar_stack.isVisible())
+
+    def test_git_refresh_reads_current_repository_state(self):
+        window = self._window()
+        self._select_git_mode(window)
+        bar = window.git_bars["src_git"]
+        self.assertTrue(_wait_until(lambda: bar.available))
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        before_result = window._engine_result
+        before_rows = window.rows
+        write(os.path.join(self.git_repo, "nuevo-externo.txt"), "nuevo\n")
+        bar.refresh_button.click()
+        self.assertTrue(_wait_until(
+            lambda: "nuevo-externo.txt" in _visible_repo_paths(window)
+        ))
+        # Git se actualiza sin tocar el análisis de Gipler.
+        self.assertIs(window._engine_result, before_result)
+        self.assertIs(window.rows, before_rows)
+
+    def test_git_state_refreshes_after_operation_inside_git_view(self):
+        window = self._window()
+        self._select_git_mode(window)
+        bar = window.git_bars["src_git"]
+        self.assertTrue(_wait_until(lambda: bar.available))
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        write(os.path.join(self.git_repo, "nuevo-operacion.txt"), "x\n")
+        # Mismo gancho que invoca el final de una sincronización: no reanaliza
+        # Gipler, sólo invalida y refresca Git.
+        window._prepare_post_execution_refresh()
+        self.assertTrue(_wait_until(
+            lambda: "nuevo-operacion.txt" in _visible_repo_paths(window)
+        ))
+
+    def test_git_query_error_does_not_show_stale_state(self):
+        import shutil
+
+        window = self._window()
+        self._select_git_mode(window)
+        bar = window.git_bars["src_git"]
+        self.assertTrue(_wait_until(lambda: bar.available))
+        self.assertTrue(_wait_until(lambda: _visible_repo_paths(window)))
+        shutil.rmtree(os.path.join(self.git_repo, ".git"))
+        bar.refresh_status()
+        self.assertTrue(_wait_until(lambda: not bar.controller.busy))
+        APP.processEvents()
+        # El error no se oculta tras la lista anterior como si fuera vigente:
+        # la vista Git se abandona y se presenta el fallo.
+        self.assertIsNone(window.git_tree_model)
+        self.assertEqual(window.axis_a_box.currentData(), "todos")
+        presentation = bar.observation_presentation
+        self.assertIsNotNone(presentation)
+        self.assertTrue(getattr(presentation, "code", ""))
+
+    def test_individual_checkbox_updates_footer_counter(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        self.assertTrue(_wait_until(lambda: bool(_eligible_paths(window))))
+        path = sorted(_eligible_paths(window))[0]
+        index = window.repo_proxy.mapToSource(_index_for_path(window, path))
+        self.assertTrue(index.isValid())
+        self.assertTrue(window.git_tree_model.setData(
+            index, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole
+        ))
+        APP.processEvents()
+        self.assertEqual(_selected_commit_paths(window), {path})
+        self.assertIn("1 seleccionados", window.reference_footer.message())
+        self.assertTrue(window.git_tree_model.setData(
+            index, Qt.CheckState.Unchecked, Qt.ItemDataRole.CheckStateRole
+        ))
+        APP.processEvents()
+        self.assertEqual(_selected_commit_paths(window), set())
+        self.assertIn("0 seleccionados", window.reference_footer.message())
+
+    def test_select_all_checkbox_selects_and_clears_every_eligible_file(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        self.assertTrue(_wait_until(lambda: bool(_eligible_paths(window))))
+        expected = window._visible_eligible_paths()
+        check = window.dest_panel.select_all_commit
+        self.assertTrue(check.isEnabled())
+        check.click()
+        APP.processEvents()
+        self.assertEqual(_selected_commit_paths(window), expected)
+        self.assertEqual(check.checkState(), Qt.CheckState.Checked)
+        self.assertIn(
+            f"{len(expected)} seleccionados", window.reference_footer.message()
+        )
+        check.click()
+        APP.processEvents()
+        self.assertEqual(_selected_commit_paths(window), set())
+        self.assertEqual(check.checkState(), Qt.CheckState.Unchecked)
+        self.assertIn("0 seleccionados", window.reference_footer.message())
+
+    def test_footer_is_split_under_each_panel(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+
+        def x_range(widget):
+            left = widget.mapTo(window, QPoint(0, 0)).x()
+            right = widget.mapTo(window, widget.rect().topRight()).x()
+            return left, right
+
+        # Dos pies independientes, uno bajo cada panel, con la misma altura.
+        self.assertIs(window.master_footer.parent(), window.master_pane)
+        self.assertIs(window.reference_footer.parent(), window.reference_pane)
+        self.assertEqual(
+            window.master_footer.height(), window.reference_footer.height()
+        )
+        master_left, master_right = x_range(window.master_footer)
+        reference_left, reference_right = x_range(window.reference_footer)
+        panel_left, panel_right = x_range(window.dev_panel)
+        dest_left, dest_right = x_range(window.dest_panel)
+        self.assertEqual((master_left, master_right), (panel_left, panel_right))
+        self.assertEqual(
+            (reference_left, reference_right), (dest_left, dest_right)
+        )
+        # La división inferior coincide con la del splitter superior.
+        self.assertEqual(
+            reference_left - master_right, dest_left - panel_right
+        )
+
+        # En Grid, el maestro declara la no aplicabilidad y la referencia informa.
+        self.assertIn("Git", window.master_footer.message())
+        self.assertIn("no aplicable", window.master_footer.message())
+        self.assertIn("Git · ", window.reference_footer.message())
+        self.assertIn("seleccionados", window.reference_footer.message())
+
+        # Al mover el splitter, ambos pies adaptan sus anchuras.
+        sizes = window.splitter.sizes()
+        window.splitter.setSizes([sizes[0] - 80, sizes[1] + 80])
+        APP.processEvents()
+        moved_master_right = x_range(window.master_footer)[1]
+        moved_reference_left = x_range(window.reference_footer)[0]
+        self.assertLess(moved_master_right, master_right)
+        self.assertEqual(
+            moved_reference_left - moved_master_right,
+            x_range(window.dest_panel)[0] - x_range(window.dev_panel)[1],
+        )
+
+        # En una vista convencional se conserva la información contextual.
+        window.axis_a_box.setCurrentIndex(window.axis_a_box.findData("todos"))
+        APP.processEvents()
+        self.assertIn("visibles", window.reference_footer.message())
+
+    def test_single_bottom_strip_in_diferencias(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        # Una sola franja inferior: la barra global no se superpone.
+        self.assertFalse(window.status.isVisible())
+        # Los mensajes generales se integran en la zona de referencia.
+        window.status.showMessage("mensaje general de prueba")
+        self.assertIn(
+            "mensaje general de prueba", window.reference_footer.message()
+        )
+        window._show_inicio()
+        APP.processEvents()
+        self.assertTrue(window.status.isVisible())
+
+    def test_select_all_label_reflects_the_selection_model(self):
+        window = self._window()
+        self._select_git_mode(window)
+        self.assertTrue(_wait_until(lambda: window.git_tree_model is not None))
+        self.assertTrue(_wait_until(lambda: bool(_eligible_paths(window))))
+        check = window.dest_panel.select_all_commit
+        self.assertEqual(check.text(), "Seleccionar todo")
+
+        check.click()
+        APP.processEvents()
+        self.assertEqual(check.checkState(), Qt.CheckState.Checked)
+        self.assertEqual(check.text(), "Deseleccionar todo")
+
+        path = sorted(window._visible_eligible_paths())[0]
+        index = window.repo_proxy.mapToSource(_index_for_path(window, path))
+        window.git_tree_model.setData(
+            index, Qt.CheckState.Unchecked, Qt.ItemDataRole.CheckStateRole
+        )
+        APP.processEvents()
+        self.assertEqual(check.text(), "Seleccionar todo")
+
+        check.click()
+        APP.processEvents()
+        self.assertEqual(check.checkState(), Qt.CheckState.Checked)
+        self.assertEqual(check.text(), "Deseleccionar todo")
+
+    def test_splitter_position_survives_every_view(self):
+        window = self._window()
+        self._select_git_mode(window)
+        splitter = window.splitter
+        splitter.setSizes([420, 780])
+        APP.processEvents()
+        splitter.splitterMoved.emit(splitter.sizes()[0], 1)
+        APP.processEvents()
+        preferred = list(splitter.sizes())
+        for key in (
+            "excluidos", "indeterminados", "todos", "new_in_dev",
+            "identical", "not_comparable", "diferencias", "git",
+        ):
+            if key in ("excluidos", "indeterminados"):
+                window._show_profile_admin(key)
+            else:
+                window.axis_a_box.setCurrentIndex(
+                    window.axis_a_box.findData(key)
+                )
+            APP.processEvents()
+            APP.processEvents()
+            self.assertEqual(splitter.sizes(), preferred, key)
 
     def test_git_bar_hidden_in_normal_views(self):
         window = self._window()
@@ -685,10 +967,11 @@ class GitViewTests(unittest.TestCase):
             window.dev_panel.header.geometry().height(),
         )
 
-    def test_git_view_default_unstaged_changes_filter(self):
+    def test_git_view_default_pending_filter(self):
         window = self._window()
         self._select_git_mode(window)
-        self.assertEqual(window.axis_b_box.currentData(), "unstaged_changes")
+        # Vista agregada por defecto: todo cambio aún sin confirmar.
+        self.assertEqual(window.axis_b_box.currentData(), "pendientes")
         files, directories = _visible_repo_items(window)
         self.assertEqual(
             files,
@@ -698,16 +981,20 @@ class GitViewTests(unittest.TestCase):
                 "gui/play.sh",
                 "practice/term_practice.sh",
                 "untracked.txt",
+                "staged.txt",
+                "conflict.txt",
             },
         )
-        self.assertNotIn("staged.txt", files)
+        # Ignorados y tracked sin cambios quedan fuera.
+        self.assertNotIn("ignored.txt", files)
         self.assertNotIn("clean.txt", files)
-        self.assertEqual(directories, {"gui", "practice"})
+        self.assertIn("gui", directories)
+        self.assertIn("practice", directories)
 
     def test_git_view_specific_filters_and_restoration(self):
         window = self._window()
         self._select_git_mode(window)
-        self.assertEqual(window.axis_b_box.currentData(), "unstaged_changes")
+        self.assertEqual(window.axis_b_box.currentData(), "pendientes")
         self._set_git_filter(window, "staged")
         self.assertEqual(
             _visible_repo_paths(window), {"staged.txt", "both.txt"}
@@ -812,7 +1099,7 @@ class GitViewTests(unittest.TestCase):
         window = self._window()
         self._select_git_mode(window)
         self.assertEqual(
-            window.axis_b_box.currentData(), "unstaged_changes"
+            window.axis_b_box.currentData(), "pendientes"
         )
         self.assertNotIn("clean.txt", _visible_repo_paths(window))
 
@@ -1078,10 +1365,7 @@ class GitCommitViewTests(unittest.TestCase):
         self.assertEqual(_selected_commit_paths(window), {"modified.txt"})
         self.assertTrue(bar.stage_button.isEnabled())
         self.assertFalse(bar.unstage_button.isEnabled())
-        self.assertEqual(
-            window.dest_panel.commit_count_label.text(),
-            "Archivos seleccionados: 1",
-        )
+        self.assertIn("1 seleccionados", window.reference_footer.message())
         self.assertEqual(
             window.dest_panel.select_all_commit.checkState(),
             Qt.CheckState.PartiallyChecked,
@@ -1106,6 +1390,8 @@ class GitCommitViewTests(unittest.TestCase):
                 "gui/play.sh",
                 "practice/term_practice.sh",
                 "untracked.txt",
+                # La vista Pendientes conserva lo preparado hasta el commit.
+                "staged.txt",
             },
         )
         self.assertEqual(
@@ -1357,10 +1643,7 @@ class GitCommitViewTests(unittest.TestCase):
         self.assertFalse(bar.stage_button.isEnabled())
         self.assertFalse(bar.unstage_button.isEnabled())
         self.assertIn("conflictos", bar.commit_button.toolTip())
-        self.assertEqual(
-            window.dest_panel.commit_count_label.text(),
-            "Archivos seleccionados: 1",
-        )
+        self.assertIn("1 seleccionados", window.reference_footer.message())
         paths = [node.path for node in model.file_nodes()]
         self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual(len(paths), len(window._git_files))

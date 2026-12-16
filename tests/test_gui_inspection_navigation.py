@@ -60,15 +60,17 @@ def test_inicio_is_primary_and_has_no_permanent_tabs(tmp_path):
         APP.processEvents()
         button = window.inicio_panel.btn_inspection
         selector = window.inicio_panel.view_selector
-        assert button.mapTo(window, QPoint(0, 0)).x() > selector.mapTo(
+        # El selector Inicio/Diferencias va inmediatamente tras Espacio de
+        # trabajo, antes de los combos.
+        assert button.mapTo(window, QPoint(0, 0)).x() < selector.mapTo(
             window, QPoint(0, 0)
         ).x()
         workspace = window.workspace_button
         assert workspace.parent() is window.inicio_panel.selectors
-        assert workspace.mapTo(window, QPoint(0, 0)).x() < selector.mapTo(
+        assert workspace.mapTo(window, QPoint(0, 0)).x() < button.mapTo(
             window, QPoint(0, 0)
         ).x()
-        assert workspace.mapTo(window, QPoint(0, 0)).x() < window.inicio_panel.repository_selector.mapTo(
+        assert button.mapTo(window, QPoint(0, 0)).x() < window.inicio_panel.repository_selector.mapTo(
             window, QPoint(0, 0)
         ).x()
         assert not hasattr(window, "settings_button")
@@ -119,7 +121,7 @@ def test_excluded_and_indeterminate_modes_use_two_columns_and_empty_states(tmp_p
             window._profile_admin_pages["excluidos"]
         )
         assert window.admin_master_panel.empty_label.text() == (
-            "Sin archivos excluidos"
+            "No aplicable\nEsta vista no utiliza el directorio maestro"
         )
         assert window.admin_master_panel.empty_label.isVisible()
         assert window._profile_admin_pages["excluidos"].isVisible()
@@ -132,7 +134,7 @@ def test_excluded_and_indeterminate_modes_use_two_columns_and_empty_states(tmp_p
             window._profile_admin_pages["indeterminados"]
         )
         assert window.admin_reference_panel.empty_label.text() == (
-            "Sin archivos indeterminados"
+            "No aplicable\nEsta vista no utiliza el directorio de referencia"
         )
         assert window.admin_reference_panel.empty_label.isVisible()
         assert window._profile_admin_pages["indeterminados"].isVisible()
@@ -260,6 +262,10 @@ def test_toolbars_share_first_control_and_combo_geometry(tmp_path):
             home.repository_selector.width(),
             home.view_selector.width(),
         }
+        assert home.page_selector.height() == home.view_selector.height()
+        assert home.page_selector.mapTo(window, QPoint(0, 0)).y() == (
+            home.view_selector.mapTo(window, QPoint(0, 0)).y()
+        )
         window._show_diferencias()
         APP.processEvents()
         diff_first = window.reference_selector.mapTo(
@@ -272,6 +278,10 @@ def test_toolbars_share_first_control_and_combo_geometry(tmp_path):
         }
         assert home_first == diff_first
         assert home_widths == diff_widths
+        assert window.inspection_page_selector.height() == window.axis_a_box.height()
+        assert window.inspection_page_selector.mapTo(window, QPoint(0, 0)).y() == (
+            window.axis_a_box.mapTo(window, QPoint(0, 0)).y()
+        )
         assert len(home_widths) == 1
         assert window.inspection_back_button.text() == "Inicio"
         assert window.inspection_back_button.size() == (

@@ -160,27 +160,18 @@ class SelectionIdentityTests(unittest.TestCase):
         home = self._home_item(window, "doc.txt", "src_ref")
         tree = self._tree_index(window, "doc.txt")
         self.assertIsNotNone(home)
-        self.assertTrue(home.flags() & Qt.ItemIsUserCheckable)
-        self.assertTrue(window.tree_model.flags(tree) & Qt.ItemIsUserCheckable)
+        # Sin casillas: la verificación se gestiona en el controlador.
+        self.assertFalse(home.flags() & Qt.ItemIsUserCheckable)
+        self.assertFalse(window.tree_model.flags(tree) & Qt.ItemIsUserCheckable)
 
-        home.setCheckState(Qt.Checked)
+        window.selection_ctrl.add(key)
         self.assertEqual(window.selection_ctrl.keys, {key})
-        self.assertEqual(
-            window.tree_model.data(tree, Qt.CheckStateRole), Qt.Checked
-        )
         self.assertEqual(
             [op.destination for op in window.prepare_operations()], ["src_dst"]
         )
 
-        home.setCheckState(Qt.Unchecked)
+        window.selection_ctrl.clear()
         self.assertEqual(window.selection_ctrl.keys, set())
-        self.assertEqual(
-            window.tree_model.data(tree, Qt.CheckStateRole), Qt.Unchecked
-        )
-
-        window.tree_model.setData(tree, Qt.Checked, Qt.CheckStateRole)
-        self.assertEqual(window.selection_ctrl.keys, {key})
-        self.assertEqual(home.checkState(), Qt.Checked)
 
     def test_same_path_distinct_destinations_are_independent(self):
         rows = [
@@ -209,20 +200,12 @@ class SelectionIdentityTests(unittest.TestCase):
         self.assertEqual(window._eligible_copy_keys, {key_a, key_b})
 
         window.set_destination("src_a")
-        home_a = self._home_item(window, "shared.txt", "src_a")
-        tree_a = self._tree_index(window, "shared.txt")
-        home_a.setCheckState(Qt.Checked)
+        window.selection_ctrl.add(key_a)
         self.assertEqual(window.selection_ctrl.keys, {key_a})
-        self.assertEqual(
-            window.tree_model.data(tree_a, Qt.CheckStateRole), Qt.Checked
-        )
 
         window.set_destination("src_b")
-        tree_b = self._tree_index(window, "shared.txt")
-        self.assertEqual(
-            window.tree_model.data(tree_b, Qt.CheckStateRole), Qt.Unchecked
-        )
-        window.tree_model.setData(tree_b, Qt.Checked, Qt.CheckStateRole)
+        self.assertEqual(window.selection_ctrl.keys, {key_a})
+        window.selection_ctrl.add(key_b)
         self.assertEqual(window.selection_ctrl.keys, {key_a, key_b})
         self.assertEqual(
             {op.destination for op in window.prepare_operations()},
@@ -260,16 +243,11 @@ class SelectionIdentityTests(unittest.TestCase):
         self.assertEqual(window._eligible_copy_keys, {key})
 
         window.set_destination("src_a")
-        home = self._home_item(window, "shared.txt", "src_a")
-        self.assertTrue(home.flags() & Qt.ItemIsUserCheckable)
-        home.setCheckState(Qt.Checked)
+        window.selection_ctrl.add(key)
         self.assertEqual(window.selection_ctrl.keys, {key})
 
         window.set_destination("src_b")
-        tree_b = self._tree_index(window, "shared.txt")
-        self.assertEqual(
-            window.tree_model.data(tree_b, Qt.CheckStateRole), Qt.Checked
-        )
+        self.assertEqual(window.selection_ctrl.keys, {key})
         operations = window.prepare_operations()
         self.assertEqual(len(operations), 1)
         self.assertEqual(operations[0].destination, "src_dst")
@@ -288,9 +266,10 @@ class SelectionIdentityTests(unittest.TestCase):
         window.search_edit.setText("doc")
         window.apply_filters()
         self.assertEqual(window.selection_ctrl.keys, {key})
-        self.assertEqual(
-            window.tree_model.data(self._tree_index(window, "doc.txt"), Qt.CheckStateRole),
-            Qt.Checked,
+        self.assertIsNone(
+            window.tree_model.data(
+                self._tree_index(window, "doc.txt"), Qt.CheckStateRole
+            )
         )
 
     def test_rows_without_selection_key_are_not_selectable(self):
@@ -473,9 +452,10 @@ class SelectionIdentityTests(unittest.TestCase):
             item for item in items
             if item.data(0, Qt.UserRole).path == "doc.txt"
         )
-        self.assertEqual(entry_item.data(0, Qt.UserRole + 1), key)
+        # La lista administrativa ya no usa casillas de copia.
+        self.assertFalse(entry_item.flags() & Qt.ItemIsUserCheckable)
         page.sync_selection({key})
-        self.assertEqual(entry_item.checkState(0), Qt.Checked)
+        self.assertIsNone(entry_item.data(0, Qt.UserRole + 1))
 
         state = ProfileState(profile, analysis)
         state.active_view = "source:src_ref"

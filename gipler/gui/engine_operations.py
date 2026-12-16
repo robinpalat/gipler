@@ -173,6 +173,7 @@ class EngineOperationsController(QObject):
         self,
         selection: tuple[str, ...] = (),
         direction: str = "MASTER_TO_REFERENCE",
+        membership_actions: bool = False,
     ) -> OperationPlanView | None:
         context = self._context
         if context is None:
@@ -189,6 +190,7 @@ class EngineOperationsController(QObject):
                 workspace_id=context.workspace_id,
                 analysis_id=context.analysis_id,
                 direction=direction,
+                membership_actions=membership_actions,
             ))
         except Exception as exc:
             self._emit_failed(f"{type(exc).__name__}: {exc}")

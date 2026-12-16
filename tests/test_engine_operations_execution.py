@@ -19,6 +19,7 @@ from gipler_engine.contracts.commands import (
     CreateWorkspace,
     OpenWorkspace,
     PreparePlan,
+    PrepareTreePlan,
     ReferenceChanges,
     ReferenceDraft,
     StartAnalysis,
@@ -26,8 +27,8 @@ from gipler_engine.contracts.commands import (
     UpdateReference,
 )
 from gipler_engine.contracts.dto import PublishResultDTO
-from gipler_engine.contracts.errors import Blocked, StaleRevision
-from gipler_engine.contracts.results import SnapshotState, TaskState
+from gipler_engine.contracts.errors import Blocked, StaleRevision, ValidationError
+from gipler_engine.contracts.results import SnapshotState, TaskState, Validity
 from gipler_engine.domain.operations.plan import OperationAuthorizationState
 from gipler_engine.infrastructure.filesystem.hasher import LocalContentHasher
 from gipler_engine.infrastructure.publishing import safe_publisher
@@ -114,6 +115,42 @@ def _engine(
         workspace_id=view.workspace_id, analysis_id=result.analysis_id,
     ))
     return container, view, reference_id, master, reference, plan
+
+
+def test_partial_analysis_cannot_prepare_plans(tmp_path: Path) -> None:
+    container, view, reference_id, master, reference = _workspace_container(
+        tmp_path, {"new.txt": "new"}, {"unreadable.txt": "secret"},
+    )
+    unreadable = reference / "unreadable.txt"
+    try:
+        unreadable.chmod(0o000)
+        result = _analyze(container, view, reference_id)
+        assert result.validity is Validity.PARTIAL
+        with pytest.raises(ValidationError):
+            container.facade.prepare_operation_plan(PreparePlan(
+                reference_id, (), result.revision_id,
+                workspace_id=view.workspace_id,
+                analysis_id=result.analysis_id,
+            ))
+        with pytest.raises(ValidationError):
+            container.facade.prepare_tree_plan(PrepareTreePlan(
+                reference_id, "new.txt", result.revision_id,
+                workspace_id=view.workspace_id,
+                analysis_id=result.analysis_id,
+            ))
+        # Un análisis completo vuelve a permitir planificar.
+        unreadable.chmod(0o644)
+        result = _analyze(container, view, reference_id)
+        assert result.validity is Validity.COMPLETE
+        plan = container.facade.prepare_operation_plan(PreparePlan(
+            reference_id, (), result.revision_id,
+            workspace_id=view.workspace_id, analysis_id=result.analysis_id,
+        ))
+        assert plan.operations
+    finally:
+        if unreadable.exists():
+            unreadable.chmod(0o644)
+        container.shutdown(timeout_seconds=1.0)
 
 
 def _authorize(container, plan, operation_ids=None) -> None:

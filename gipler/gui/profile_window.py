@@ -373,7 +373,12 @@ class ProfileListPage(QWidget):
         has_items = bool(hierarchy)
         self.empty_label.setVisible(not has_items)
         self.list.setVisible(has_items)
-        layout.addWidget(self.search)
+        engine_mode = mode in ("engine_indeterminate", "engine_excluded")
+        if engine_mode:
+            # La búsqueda la aporta el toolbar común de Diferencias.
+            self.search.setVisible(False)
+        else:
+            layout.addWidget(self.search)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.list, 1)
         self.action_row = QWidget(self)
@@ -400,42 +405,15 @@ class ProfileListPage(QWidget):
         self.restore_button.setVisible(mode == "excluded")
         self.rule_button.setVisible(mode == "indeterminate")
         self.preview_migration_button.setVisible(mode == "excluded")
-        self.engine_remove_button = QPushButton(
-            _admin_text(
-                "Quitar indeterminación"
-                if mode == "engine_indeterminate"
-                else "Quitar exclusión"
-            ),
-            self.action_row,
-        )
-        self.engine_remove_button.setEnabled(False)
-        self.engine_remove_button.clicked.connect(self._remove_engine_rule)
-        self.engine_add_button = QPushButton(
-            _admin_text(
-                "Agregar indeterminado…"
-                if mode == "engine_indeterminate"
-                else "Agregar exclusión…"
-            ),
-            self.action_row,
-        )
-        self.engine_add_button.clicked.connect(self._add_engine_rule)
-        engine_mode = mode in ("engine_indeterminate", "engine_excluded")
-        self.engine_remove_button.setVisible(engine_mode)
-        self.engine_add_button.setVisible(engine_mode)
         actions.addWidget(self.restore_button)
         actions.addWidget(self.preview_migration_button)
         actions.addWidget(self.rule_button)
-        actions.addWidget(self.engine_add_button)
-        actions.addWidget(self.engine_remove_button)
-        self.action_row.setVisible(
-            mode in (
-                "excluded", "indeterminate",
-                "engine_indeterminate", "engine_excluded",
-            )
-        )
+        # En las vistas del motor no quedan acciones: la fila no reserva espacio.
+        self.action_row.setVisible(mode in ("excluded", "indeterminate"))
         layout.addWidget(self.action_row)
         self._populate_tree(hierarchy)
-        self.search.textChanged.connect(self._filter)
+        if not engine_mode:
+            self.search.textChanged.connect(self._filter)
         self.list.itemSelectionChanged.connect(self._selection_changed)
         self.list.itemDoubleClicked.connect(self._activate)
         self.list.itemChanged.connect(self._copy_check_changed)
@@ -548,13 +526,9 @@ class ProfileListPage(QWidget):
         item.setToolTip(0, node.tooltip)
         if node.icon:
             item.setIcon(0, icons.icon(node.icon))
-        key = self._copy_key(node.entry, self._eligible_keys)
-        if key is not None:
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.Unchecked)
-            item.setData(0, Qt.UserRole + 1, key)
-        else:
-            item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+        # Sin casillas verificadoras: la selección de fila sigue habilitando
+        # las acciones de la vista (restaurar, quitar, crear regla...).
+        item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
         if node.is_section:
             item.setFlags(Qt.NoItemFlags)
             font = item.font(0)
@@ -603,6 +577,10 @@ class ProfileListPage(QWidget):
             visit(self.list.topLevelItem(index))
         self._syncing_checks = False
 
+    def apply_search(self, text: str) -> None:
+        """Filtra la lista con la búsqueda compartida del toolbar."""
+        self._filter(str(text or ""))
+
     def _filter(self, text: str) -> None:
         needle = text.casefold()
         visible = 0
@@ -649,11 +627,6 @@ class ProfileListPage(QWidget):
             )
         elif self.mode == "indeterminate":
             self.rule_button.setEnabled(self._can_create_rule(entry))
-        elif self.mode in ("engine_indeterminate", "engine_excluded"):
-            self.engine_remove_button.setEnabled(
-                isinstance(entry, EngineRuleEntry)
-                and getattr(entry, "editable", True)
-            )
 
     def _activate(self, item: QTreeWidgetItem, _column: int = 0) -> None:
         entry = item.data(0, Qt.UserRole)

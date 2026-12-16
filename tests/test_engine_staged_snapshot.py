@@ -18,7 +18,7 @@ def test_staged_snapshot_can_be_accepted_after_workspace_creation(
     master.mkdir()
     reference.mkdir()
     (reference / "a.txt").write_text("content", encoding="utf-8")
-    container = build_engine(str(tmp_path / "config"))
+    container = build_engine(str(tmp_path / "config"), ":memory:")
     try:
         workspace = container.facade.create_workspace(CreateWorkspace(
             "W",

@@ -115,6 +115,10 @@ class OperationAuthorizationService:
 
     @staticmethod
     def _validate_authorizable(operation, *, batch: bool) -> None:
+        if operation.kind is OperationKind.UNDECIDED:
+            raise ValidationError(
+                "operation has no decision yet and cannot be authorized"
+            )
         if operation.blockers:
             raise Blocked(
                 "operation has blockers: " + "; ".join(operation.blockers)

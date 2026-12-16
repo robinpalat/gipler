@@ -15,6 +15,7 @@ from ...domain.comparison.results import ComparisonOutcome, ComparisonResult
 from ...domain.inventory.entries import EntryKind, InventoryEntry, ObservationState
 from ...domain.membership.evaluator import covers_path
 from ...domain.operations.plan import (
+    OperationAuthorizationState,
     OperationDirection,
     OperationKind,
     OperationPlan,
@@ -144,6 +145,7 @@ class OperationPlanningService:
         direction: OperationDirection = OperationDirection.MASTER_TO_REFERENCE,
         source_root_path: str = "",
         destination_root_path: str = "",
+        membership_actions: bool = False,
     ) -> OperationPlan:
         self._validate_context(effective, analysis_id, workspace_id, reference_id,
                                analysis_result)
@@ -168,6 +170,12 @@ class OperationPlanningService:
                 )
             if operation is not None:
                 operations.append(operation)
+            if membership_actions:
+                membership = self._membership_for(
+                    effective, result, master_entry, reference_entry
+                )
+                if membership is not None:
+                    operations.append(membership)
 
         plan = OperationPlan(
             plan_id=PlanId(f"plan-{uuid.uuid4().hex}"),
@@ -188,6 +196,85 @@ class OperationPlanningService:
         )
         self.store.put(plan)
         return plan
+
+    def _membership_for(
+        self,
+        effective: EffectiveInventory,
+        result: ComparisonResult,
+        master: InventoryEntry | None,
+        reference: InventoryEntry | None,
+    ) -> PlannedOperation | None:
+        """Propone Indeterminar (nuevo en maestro) o Excluir (nuevo en referencia).
+
+        Son operaciones de pertenencia reales, no copias etiquetadas: nunca
+        pasan por el ejecutor físico de archivos.
+        """
+        path = result.relative_path.value
+        # Una sola operación por archivo: Indeterminar es una acción
+        # alternativa sobre la operación existente del maestro, no otra fila.
+        # Sólo los nuevos de la referencia (sin operación física) reciben
+        # su única operación de exclusión.
+        if result.outcome is not ComparisonOutcome.ONLY_REFERENCE:
+            return None
+        entry = reference
+        # Pendiente de decisión: visible, pero sin acción elegida.
+        kind = OperationKind.UNDECIDED
+        source_root = effective.reference_capture.root_id
+        destination_root = effective.master_capture.root_id
+        already = any(
+            covers_path(rule.value, path)
+            for rule in effective.excluded_paths
+        )
+        if already:
+            return None
+        if (
+            entry is None
+            or entry.kind is not EntryKind.FILE
+            or entry.observation is not ObservationState.STABLE
+            or entry.fingerprint is None
+        ):
+            return None
+        return PlannedOperation(
+            operation_id=OperationId(f"op-{uuid.uuid4().hex}"),
+            kind=kind,
+            relative_path=result.relative_path,
+            source_root_id=source_root,
+            destination_root_id=destination_root,
+            precondition=OperationPrecondition(
+                source_kind=entry.kind.value,
+                source_hash=entry.fingerprint.value,
+                revision_id=effective.rules_revision_id,
+            ),
+        )
+
+    def set_operation_action(self, command) -> OperationPlan:
+        """Cambia la acción de una operación conservando su identidad.
+
+        Sólo se admite mientras la operación siga pendiente: una operación
+        autorizada o rechazada no puede reinterpretarse.
+        """
+        plan = self.store.get(str(command.plan_id))
+        if plan.state in (PlanState.EXECUTING, PlanState.STALE, PlanState.INVALID):
+            raise Blocked(
+                f"plan state does not allow changing actions: {plan.state.value}"
+            )
+        operation = plan.operation(OperationId(str(command.operation_id)))
+        if operation is None:
+            raise NotFound(f"operation not found in plan: {command.operation_id}")
+        if operation.authorization_state is not OperationAuthorizationState.PENDING:
+            raise Blocked(
+                "only pending operations can change action: "
+                f"{operation.authorization_state.value}"
+            )
+        try:
+            kind = OperationKind(str(command.kind))
+        except ValueError as exc:
+            raise ValidationError(f"unknown operation kind: {command.kind}") from exc
+        if kind is operation.kind:
+            return plan
+        updated = plan.with_operation(replace(operation, kind=kind))
+        self.store.replace(updated)
+        return updated
 
     def prepare_tree(
         self,

@@ -5,9 +5,16 @@ No altera navegación, señales ni comportamiento.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRectF, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QPushButton,
+    QSizePolicy,
+    QWidget,
+)
 
 from gipler.gui import icons
 
@@ -96,13 +103,13 @@ class ComparisonContextLabel(QWidget):
     ARROW = "↔"
     GAP = 11
     H_PADDING = 8
-    HEIGHT = 28
+    HEIGHT = 32
     MAX_WIDTH = 440
     ICON_SIZE = 18
     ICON_GAP = 6
     LEFT_PADDING = 16
     RIGHT_PADDING = 10
-    BACKGROUND_HEIGHT = 26
+    BACKGROUND_HEIGHT = 30
 
     def __init__(
         self,
@@ -323,3 +330,78 @@ class ComparisonContextLabel(QWidget):
                 QSize(self.ICON_SIZE, self.ICON_SIZE)
             )
             self.update()
+
+
+class PageSelector(QFrame):
+    """Selector segmentado permanente de páginas: [ Inicio | Diferencias ].
+
+    Mantiene siempre visibles las dos opciones y marca la página activa. Es
+    sólo presentación: la navegación la decide quien conecta ``page_selected``.
+    """
+
+    page_selected = Signal(str)
+
+    PAGE_LABELS = (("inicio", "Inicio"), ("diferencias", "Diferencias"))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("pageSelector")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(2)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+        for key, label in self.PAGE_LABELS:
+            button = QPushButton(_nav_text(label), self)
+            button.setObjectName("pageSelectorOption")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+            button.clicked.connect(
+                lambda _checked=False, page=key: self.page_selected.emit(page)
+            )
+            self._group.addButton(button)
+            layout.addWidget(button)
+            self._buttons[key] = button
+        width = max(button.sizeHint().width() for button in self._buttons.values())
+        height = max(button.sizeHint().height() for button in self._buttons.values())
+        for button in self._buttons.values():
+            button.setFixedWidth(width)
+        self.setFixedHeight(height + 4)
+        self._height_reference: QWidget | None = None
+        self.set_current_page("inicio")
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        # El estilo del combo de referencia se resuelve al mostrarse: la
+        # altura se reaplica aquí para igualarla exactamente.
+        reference = self._height_reference
+        if reference is not None:
+            expected = reference.minimumSizeHint().height()
+            if self.height() != expected:
+                self.setFixedHeight(expected)
+
+    def match_height(self, reference: QWidget) -> None:
+        """Iguala la altura exterior a la del control de referencia real.
+
+        Usa la altura mínima calculada por el estilo (la misma que determina
+        la altura real del combo), no una estimación visual.
+        """
+        self._height_reference = reference
+        self.setFixedHeight(reference.minimumSizeHint().height())
+
+    def option_button(self, key: str) -> QPushButton:
+        return self._buttons[key]
+
+    def current_page(self) -> str:
+        for key, button in self._buttons.items():
+            if button.isChecked():
+                return key
+        return ""
+
+    def set_current_page(self, key: str) -> None:
+        button = self._buttons.get(key)
+        if button is None or button.isChecked():
+            return
+        button.setChecked(True)

@@ -339,7 +339,10 @@ def test_new_sync_executes_reviewed_batch_and_refreshes_analysis(tmp_path):
         assert window.inicio_panel.repository_selector.isEnabled() is False
         assert window.inicio_panel.view_selector.isEnabled() is False
         assert window.inicio_panel.mode_action_bar.isVisible()
+        # La fila de selección múltiple sólo existe en Planificar.
         assert not window.inicio_panel.selection_tools.isVisible()
+        assert window.inicio_panel.btn_select_all.isEnabled() is False
+        assert window.inicio_panel.btn_deselect_all.isEnabled() is False
         window.inicio_panel.sync_authorize_button.click()
         deadline = 0
         while deadline < 200 and (
@@ -536,11 +539,22 @@ def test_sync_mode_reuses_home_list_and_restores_home_state(tmp_path):
         assert panel.view_selector.isEnabled() is False
         assert panel.mode_action_bar.isVisible()
         bar = panel.mode_action_bar
+        assert panel.mode_status_label.text() == "Sync"
+        assert "Revisión de sincronización" in panel.mode_status_label.toolTip()
         assert bar.mapTo(window, bar.rect().topLeft()).x() == (
             panel.list.mapTo(window, panel.list.rect().topLeft()).x()
         )
         assert bar.width() == panel.list.width()
+        edge = panel.sync_exit_button.mapTo(
+            bar, panel.sync_exit_button.rect().topRight()
+        ).x()
+        assert bar.width() - 14 <= edge <= bar.width() - 10
+        assert panel.sync_authorize_button.mapTo(
+            bar, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(0, 0)
+        ).x() > 12
         assert not panel.selection_tools.isVisible()
+        assert panel.btn_select_all.isEnabled() is False
+        assert panel.btn_deselect_all.isEnabled() is False
         assert panel.sync_authorize_button.isVisible()
         assert panel.sync_exit_button.isVisible()
         assert window._sync_review_dialog is None
@@ -555,7 +569,7 @@ def test_sync_mode_reuses_home_list_and_restores_home_state(tmp_path):
         assert panel.list is home_list
         assert panel.repository_selector.isEnabled() is True
         assert panel.view_selector.isEnabled() is True
-        assert panel.selection_tools.isVisible()
+        assert not panel.selection_tools.isVisible()
         assert not panel.mode_action_bar.isVisible()
         assert panel.list.count() > 0
         assert tuple(splitter.sizes()) == before_sizes

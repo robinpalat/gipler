@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QToolButton
 
+from gipler.gui.file_area import file_area_styles
 from gipler.gui.theme import PALETTES, load_preference
 
 
@@ -86,6 +87,23 @@ def make_context_icon_button(
         button_size=button_size,
         icon_palette_key=icon_palette_key,
     )
+
+
+def make_label_control_pair(label, control, parent=None):
+    """Agrupa etiqueta y control con la separación visual común del toolbar.
+
+    La etiqueta aporta su propio padding derecho, así que el par no añade
+    spacing y el margen izquierdo compensa para que el control no se desplace.
+    """
+    from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+    pair = QWidget(parent)
+    layout = QHBoxLayout(pair)
+    layout.setContentsMargins(12, 0, 0, 0)
+    layout.setSpacing(0)
+    layout.addWidget(label, 0, Qt.AlignVCenter)
+    layout.addWidget(control, 0, Qt.AlignVCenter)
+    return pair
 
 
 def make_context_label(text: str = "") -> QLabel:
@@ -249,7 +267,6 @@ QLabel#directoryHeaderTitle {{
 }}
 QTreeView {{ background: transparent; border: none; outline: none; }}
 QTreeView#semanticTree::item {{ padding: 3px 4px; }}
-QTreeView#referenceTree {{ padding-left: 6px; }}
 QTreeView::item {{ background: transparent; }}
 QTreeView::item:selected {{ background: {p['seleccion']}; }}
 QTreeView::item:hover {{ background: {p['panel2']}; }}
@@ -300,6 +317,24 @@ QPushButton#inspectionBackButton, QPushButton#inspectionAccessButton {{
 QPushButton#inspectionBackButton:hover, QPushButton#inspectionAccessButton:hover {{
     color: {p['acento']}; border-color: {p['acento']};
 }}
+QLabel#panelFooterLabel {{
+    color: {p['texto']}; padding: 0px 12px;
+}}
+QFrame#pageSelector {{
+    background: {p['tabla']}; border: 1px solid {p['borde']};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+QPushButton#pageSelectorOption {{
+    background: transparent; color: {p['texto2']}; border: none;
+    border-radius: 2px; padding: 4px 6px; font-size: 12px; font-weight: 600;
+}}
+QPushButton#pageSelectorOption:hover {{
+    background: {p['panel2']}; color: {p['texto2']};
+}}
+QPushButton#pageSelectorOption:checked {{
+    background: {p['seleccion']}; color: {p['texto']}; border: none;
+    border-radius: 2px;
+}}
 QTabBar {{
     background: transparent; border: none; border-bottom: 1px solid {p['borde']};
     padding: 4px 8px;
@@ -323,6 +358,7 @@ QHeaderView::section {{
 }}
 QHeaderView::section:hover {{ background: transparent; }}
 QHeaderView::section:pressed {{ background: transparent; }}
+{file_area_styles(p)}
 """
 
 

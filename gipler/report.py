@@ -32,15 +32,15 @@ NO_DESTINATION_LABEL = "sin determinar"
 # authoritative values; this table only prevents raw codes in user text.
 GIT_STATUS_LABELS = {
     "CONFLICT": "Conflicto",
-    "UNTRACKED": "Nuevo sin preparar",
+    "UNTRACKED": "Nuevo · Sin seguimiento",
     "IGNORED": "Ignorado",
-    "STAGED_AND_UNSTAGED": "Preparado y modificado sin preparar",
-    "STAGED_ADDED": "Nuevo preparado",
-    "STAGED_DELETED": "Eliminado preparado",
-    "STAGED_RENAMED": "Renombrado preparado",
-    "STAGED": "Preparado",
-    "UNSTAGED_DELETED": "Eliminado sin preparar",
-    "MODIFIED_UNSTAGED": "Modificado sin preparar",
+    "STAGED_AND_UNSTAGED": "Preparado + cambios pendientes",
+    "STAGED_ADDED": "Nuevo · Preparado",
+    "STAGED_DELETED": "Eliminado · Preparado",
+    "STAGED_RENAMED": "Renombrado · Preparado",
+    "STAGED": "Modificado · Preparado",
+    "UNSTAGED_DELETED": "Eliminado · Sin preparar",
+    "MODIFIED_UNSTAGED": "Modificado · Sin preparar",
     "TRACKED_CLEAN": "Tracked sin cambios",
 }
 

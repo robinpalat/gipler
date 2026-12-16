@@ -13,6 +13,7 @@ from ...domain.operations.execution import (
     OperationExecutionState,
 )
 from ...domain.operations.plan import (
+    OperationAuthorizationState,
     OperationDirection,
     OperationPlan,
     OperationKind,
@@ -45,7 +46,8 @@ class OperationExecutionService:
                  directory_creator: DirectoryCreator | None = None,
                  reservations: TargetReservationRegistry | None = None,
                  authority_factory: object | None = None,
-                 authority_required: bool = False) -> None:
+                 authority_required: bool = False,
+                 membership_applier: object | None = None) -> None:
         self.publisher = publisher
         self.evidence = evidence
         self.revalidation = revalidation
@@ -62,6 +64,9 @@ class OperationExecutionService:
         # execution must not run without an authority guard, even if a caller
         # invokes this service directly (defense in depth).
         self.authority_required = bool(authority_required)
+        # Aplicador de pertenencia: (workspace_id, reference_id, decisiones,
+        # revisión esperada) -> vista del workspace. Nunca es el ejecutor físico.
+        self.membership_applier = membership_applier
         self.file_executor = FileOperationExecutor(
             publisher, evidence, revalidation, directory_creator,
             self.reservations,
@@ -76,15 +81,22 @@ class OperationExecutionService:
         plan = self._get_plan(plan_id)
         if not source_root or not destination_root:
             raise Blocked("operation source and destination are required")
+        # Las decisiones de pertenencia no son operaciones físicas y no
+        # condicionan la dirección de la copia.
+        physical = tuple(
+            operation
+            for operation in plan.operations
+            if not operation.is_membership
+        )
         if plan.direction is OperationDirection.REFERENCE_TO_MASTER:
             if any(
                 operation.kind is not OperationKind.INCORPORATE_NEW
-                for operation in plan.operations
+                for operation in physical
             ):
                 raise Blocked("reverse plan contains a non-incorporation operation")
         elif any(
             operation.kind is OperationKind.INCORPORATE_NEW
-            for operation in plan.operations
+            for operation in physical
         ):
             raise Blocked("forward plan contains an incorporation operation")
         if plan.source_root_path and (
@@ -133,6 +145,7 @@ class OperationExecutionService:
                   selection: set[str], target_owner: ReservationOwner | None,
                   guard: object | None) -> OperationExecutionReport:
         results: list[OperationExecutionResult] = []
+        membership: list[PlannedOperation] = []
         cancelled = False
         for operation in plan.operations:
             if selection and operation.operation_id not in selection:
@@ -145,6 +158,18 @@ class OperationExecutionService:
                 cancelled = True
                 results.append(operation_result(operation, OperationExecutionState.CANCELLED,
                                             "cancellation requested"))
+                continue
+            if operation.kind is OperationKind.UNDECIDED:
+                # Sin acción elegida: nunca llega a ningún ejecutor.
+                results.append(operation_result(
+                    operation, OperationExecutionState.BLOCKED,
+                    "operation has no decision",
+                ))
+                continue
+            if operation.is_membership:
+                # El despacho consulta la acción real: pertenencia al margen
+                # del ejecutor físico de copias/eliminaciones.
+                membership.append(operation)
                 continue
             authority_validator = None
             if guard is not None:
@@ -168,6 +193,17 @@ class OperationExecutionService:
             if results[-1].state is OperationExecutionState.CANCELLED:
                 cancelled = True
 
+        if membership:
+            membership_results = self._execute_membership(
+                plan, membership, source_root, destination_root, cancellation
+            )
+            results.extend(membership_results)
+            if any(
+                result.state is OperationExecutionState.CANCELLED
+                for result in membership_results
+            ):
+                cancelled = True
+
         report_state = self._report_state(results, cancelled)
         plan_state = self._plan_state(plan, report_state)
         updated = replace(plan, state=plan_state)
@@ -181,6 +217,127 @@ class OperationExecutionService:
             results=tuple(results),
             state=report_state,
         )
+
+    @staticmethod
+    def _membership_roots(
+        plan: OperationPlan, source_root: str, destination_root: str
+    ) -> tuple[str, str]:
+        """(maestro, referencia) según la dirección real del plan."""
+        if plan.direction is OperationDirection.REFERENCE_TO_MASTER:
+            return destination_root, source_root
+        return source_root, destination_root
+
+    @staticmethod
+    def _membership_problem(
+        operation: PlannedOperation, master_root: str, reference_root: str
+    ) -> str:
+        """Compatibilidad entre la acción registrada y su procedencia."""
+        if operation.authorization_state is not OperationAuthorizationState.AUTHORIZED:
+            return "operation is not authorized"
+        path = operation.relative_path.value
+        master_path = os.path.join(master_root, *path.split("/"))
+        reference_path = os.path.join(reference_root, *path.split("/"))
+        if operation.kind is OperationKind.INDETERMINATE:
+            if not os.path.lexists(master_path):
+                return "master file does not exist for indetermination"
+            if os.path.lexists(reference_path):
+                return "file is not new in the master directory"
+        elif operation.kind is OperationKind.EXCLUDE:
+            if not os.path.lexists(reference_path):
+                return "reference file does not exist for exclusion"
+            if os.path.lexists(master_path):
+                return "file is not new in the reference directory"
+        else:
+            return f"unsupported membership kind: {operation.kind.value}"
+        return ""
+
+    def _execute_membership(
+        self,
+        plan: OperationPlan,
+        operations: list[PlannedOperation],
+        source_root: str,
+        destination_root: str,
+        cancellation: object | None,
+    ) -> list[OperationExecutionResult]:
+        """Aplica las decisiones de pertenencia en una sola actualización."""
+        master_root, reference_root = self._membership_roots(
+            plan, source_root, destination_root
+        )
+        results: dict[str, OperationExecutionResult] = {}
+        decisions: list[tuple[str, str]] = []
+        accepted: list[PlannedOperation] = []
+        for operation in operations:
+            if _is_cancelled(cancellation):
+                results[operation.operation_id] = operation_result(
+                    operation, OperationExecutionState.CANCELLED,
+                    "cancellation requested",
+                )
+                continue
+            if (
+                operation.authorization_state
+                is OperationAuthorizationState.STALE
+            ):
+                # El plan se invalidó (p. ej. cambió el workspace): conflicto
+                # de revisión explícito en lugar de un bloqueo genérico.
+                results[operation.operation_id] = operation_result(
+                    operation, OperationExecutionState.STALE,
+                    "plan is stale: workspace revision changed",
+                )
+                continue
+            problem = self._membership_problem(
+                operation, master_root, reference_root
+            )
+            if problem:
+                results[operation.operation_id] = operation_result(
+                    operation, OperationExecutionState.BLOCKED, problem,
+                )
+                continue
+            decisions.append((
+                "MASTER"
+                if operation.kind is OperationKind.INDETERMINATE
+                else "REFERENCE",
+                operation.relative_path.value,
+            ))
+            accepted.append(operation)
+        if accepted:
+            try:
+                if self.membership_applier is None:
+                    raise Blocked("membership application is not configured")
+                self.membership_applier(
+                    str(plan.workspace_id),
+                    str(plan.reference_id),
+                    tuple(decisions),
+                    str(plan.revision_id),
+                )
+            except Exception as exc:  # noqa: BLE001 - se informa por operación
+                from ...contracts.errors import StaleRevision
+
+                state = (
+                    OperationExecutionState.STALE
+                    if isinstance(exc, StaleRevision)
+                    else OperationExecutionState.FAILED
+                )
+                detail = f"{type(exc).__name__}: {exc}"
+                for operation in accepted:
+                    results[operation.operation_id] = operation_result(
+                        operation, state, detail,
+                    )
+            else:
+                for operation in accepted:
+                    results[operation.operation_id] = operation_result(
+                        operation,
+                        OperationExecutionState.SUCCEEDED,
+                        (
+                            "Indeterminación aplicada"
+                            if operation.kind is OperationKind.INDETERMINATE
+                            else "Exclusión aplicada"
+                        ),
+                    )
+        return [
+            results[operation.operation_id]
+            for operation in operations
+            if operation.operation_id in results
+        ]
 
     def start(self, plan: OperationPlan, authorization: object = None):
         """Compatibility entry point for callers that already hold a plan.

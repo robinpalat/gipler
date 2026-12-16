@@ -641,6 +641,14 @@ class RecoveryIncidentView:
     master_root: str = ""
     reference_root: str = ""
     journal_error: str = ""
+    # Procedencia histórica registrada por la ejecución interrumpida.
+    historical_master_root: str = ""
+    historical_reference_root: str = ""
+    historical_verified: bool = False
+    historical_error: str = ""
+    # La identidad física (device/inode) de las raíces no se registra en el
+    # intent: se distingue de una verificación completa.
+    physical_verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,6 +660,16 @@ class RecoveryIncidentPage:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionRecoveryAssessment:
+    """Read-only verdict on whether a blocking execution can be recovered."""
+
+    execution_id: str
+    state: str = ""
+    recoverable: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class RecoveryActionContextView:
     workspace_id: str = ""
     master_root: str = ""
@@ -660,6 +678,11 @@ class RecoveryActionContextView:
     explicit: bool = False
     error: str = ""
     missing_context: tuple[str, ...] = ()
+    historical_master_root: str = ""
+    historical_reference_root: str = ""
+    historical_verified: bool = False
+    historical_error: str = ""
+    physical_verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)

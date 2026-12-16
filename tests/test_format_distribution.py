@@ -357,6 +357,7 @@ class FormatViewGuiTests(unittest.TestCase):
             self.assertTrue(all(
                 button.objectName() == "globalIconButton"
                 for button in panel.findChildren(QToolButton)
+                if button.isVisible()
             ))
             self.assertEqual(panel.findChildren(QPushButton), [])
             model = tree.model()
